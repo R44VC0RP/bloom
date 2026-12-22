@@ -1,0 +1,76 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<link rel="icon" href="data:,">
+<title>DOOM in Blood</title>
+<style>
+html,body{margin:0;height:100%;background:#000;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none}
+canvas{position:fixed;inset:0;margin:auto;width:min(100vw,133.33vh);aspect-ratio:4/3;image-rendering:pixelated}
+p{position:fixed;inset:auto 0 12px;margin:0;text-align:center;color:#999;font:13px/1.5 ui-monospace,monospace}
+button{display:none;position:fixed;bottom:max(24px,env(safe-area-inset-bottom));width:72px;height:72px;border:1px solid #777;border-radius:50%;background:#0008;color:#ccc;font:13px ui-monospace,monospace;touch-action:none}
+@media(pointer:coarse){button{display:block}p{display:none}}
+</style>
+<canvas width="320" height="200"></canvas>
+<p>WASD move, mouse or arrows turn, click or F fire, Space use, 1-5 weapons, Shift walk, Tab map</p>
+<button data-k="64" style="right:24px">Fire</button><button data-k="128" style="right:112px">Use</button><button data-k="0" style="right:24px;bottom:max(112px,calc(env(safe-area-inset-bottom) + 88px))">Gun</button>
+<script type="module">
+// Byte offsets into the game state; build.sh writes them from doom.blood.
+const OUT=3403864,AUD=3659864,WAD=3669944,SIZE=12058552
+const get=async f=>{const r=await fetch(f);if(!r.ok)throw Error(f+' '+r.status);return r.arrayBuffer()}
+const hint=document.querySelector('p')
+const [code,wad]=await Promise.all([get('doom.wasm'),get('doom1.wad')]).catch(e=>{hint.textContent='Could not load '+e.message;throw e})
+const {memory,tick}=(await WebAssembly.instantiate(code)).instance.exports
+const G=memory.grow(Math.ceil(SIZE/65536))*65536
+new Uint8Array(memory.buffer,G+WAD).set(new Uint8Array(wad))
+const cv=document.querySelector('canvas'),cx=cv.getContext('2d')
+const pic=new ImageData(new Uint8ClampedArray(memory.buffer,G+OUT,256000),320,200)
+const snd=new Float32Array(memory.buffer,G+AUD,2520)
+
+// `held` is what is down now; `tap` keeps a press that came and went between tics.
+const K={KeyW:1,ArrowUp:1,KeyS:2,ArrowDown:2,ArrowLeft:4,ArrowRight:8,KeyA:16,KeyD:32,KeyF:64,Enter:64,Space:128,KeyE:128,ShiftLeft:256,ShiftRight:256,Digit1:512,Digit2:1024,Digit3:1536,Digit4:2048,Digit5:2560,Tab:4096,KeyM:4096}
+const down=new Map;let tap=0,turn=0,ac,next=0
+const press=(id,k)=>{down.set(id,k);tap|=k;ac??=new AudioContext({sampleRate:44100});ac.resume()}
+onkeydown=e=>{const k=K[e.code];if(k&&!e.metaKey&&!e.ctrlKey){e.preventDefault();if(!e.repeat)press(e.code,k)}}
+onkeyup=e=>down.delete(e.code)
+onblur=()=>down.clear()
+oncontextmenu=e=>e.preventDefault()
+onmousemove=e=>{if(document.pointerLockElement)turn-=e.movementX*.0025}
+
+let stick,look,touch,gun=1
+onpointerdown=e=>{
+  if(e.target.dataset.k){const k=+e.target.dataset.k;press(e.pointerId,k||(gun=gun%5+1)<<9);return}
+  if(e.pointerType=='mouse'){press('mouse',64);if(!document.pointerLockElement)cv.requestPointerLock?.()?.catch?.(()=>{});return}
+  if(e.clientX<innerWidth/2)stick={id:e.pointerId,x:e.clientX,y:e.clientY};else look={id:e.pointerId,x:e.clientX}
+  touch={x:e.clientX,y:e.clientY,t:e.timeStamp};press(e.pointerId,0)
+}
+onpointermove=e=>{
+  if(stick?.id==e.pointerId){const x=e.clientX-stick.x,y=e.clientY-stick.y;const k=(y<-14?1:y>14?2:0)|(x<-22?16:x>22?32:0);if(k!=down.get(e.pointerId))press(e.pointerId,k)}
+  if(look?.id==e.pointerId){turn-=(e.clientX-look.x)*.008;look.x=e.clientX}
+}
+onpointerup=onpointercancel=e=>{
+  // A quick tap fires, which also works the menus.
+  if(touch&&e.type=='pointerup'&&e.timeStamp-touch.t<220&&Math.hypot(e.clientX-touch.x,e.clientY-touch.y)<12)tap|=64
+  touch=0
+  down.delete(e.pointerType=='mouse'?'mouse':e.pointerId);if(stick?.id==e.pointerId)stick=0;if(look?.id==e.pointerId)look=0
+}
+
+let was=performance.now(),owed=0
+const loop=now=>{
+  owed=Math.min(owed+(now-was)*.035,4);was=now
+  for(;owed>=1;owed--){
+    let k=tap;for(const v of down.values())k|=v
+    tick(G,k,turn);tap=turn=0
+    if(ac?.state=='running'){
+      const b=ac.createBuffer(2,1260,44100),l=b.getChannelData(0),r=b.getChannelData(1)
+      for(let i=0;i<1260;i++){l[i]=snd[i*2];r[i]=snd[i*2+1]}
+      const t=ac.currentTime
+      if(next<t+.01||next>t+.25)next=t+.06
+      const s=ac.createBufferSource();s.buffer=b;s.connect(ac.destination);s.start(next);next+=1/35
+    }
+  }
+  cx.putImageData(pic,0,0)
+  requestAnimationFrame(loop)
+}
+requestAnimationFrame(loop)
+setTimeout(()=>hint.remove(),12000)
+</script>

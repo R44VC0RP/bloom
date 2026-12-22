@@ -1,0 +1,4 @@
+Package {
+    name: "doom"
+    ffi: .Some { value: Ffi { symbols: ["tick"] } }
+}

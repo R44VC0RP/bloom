@@ -1,0 +1,2360 @@
+/// DOOM, episode one, in Blood. One export, no heap, no host imports.
+/// The host owns one zeroed `G`, writes the WAD into `wad`, then calls `tick` 35 times a second.
+/// Each call advances the game and leaves RGBA pixels in `out` and 1/35 s of stereo sound in `aud`.
+namespace doom;
+
+const NONE: u32 = 0xffff
+const PI: f32 = 3.141_592_7
+const FAR: f32 = 1000000000.0
+
+// Thing flags.
+const SOLID: u32 = 1
+const SHOOT: u32 = 2
+const MISSILE: u32 = 4
+const ITEM: u32 = 8
+const FLOAT: u32 = 16
+const ONCE: u32 = 32
+const BRIGHT: u32 = 64
+const MONSTER: u32 = 128
+const COUNT: u32 = 256
+const AMBUSH: u32 = 512
+const DROPPED: u32 = 1024
+const FUZZ: u32 = 2048
+
+@repr(C)
+@derive(Copy)
+pub struct Thing {
+    k: u32
+    x: f32
+    y: f32
+    z: f32
+    mx: f32
+    my: f32
+    mz: f32
+    a: f32
+    r: f32
+    h: f32
+    fz: f32
+    cz: f32
+    hp: i32
+    fl: u32
+    st: u32
+    ph: u32
+    fr: u32
+    tm: u32
+    tg: u32
+    dir: u32
+    mc: u32
+    rt: u32
+}
+
+@repr(C)
+@derive(Copy)
+pub struct Sector {
+    f: f32
+    c: f32
+    ff: u32
+    cf: u32
+    base: u32
+    li: u32
+    sp: u32
+    tag: u32
+    mv: u32
+    dst: f32
+    spd: f32
+    wait: u32
+    ret: f32
+    hold: u32
+    heard: u32
+}
+
+@repr(C)
+@derive(Copy)
+pub struct Side { x: f32, y: f32, up: u32, lo: u32, mid: u32, s: u32 }
+
+@repr(C)
+@derive(Copy)
+pub struct Line { x: f32, y: f32, dx: f32, dy: f32, fl: u32, sp: u32, tag: u32, s0: u32, s1: u32, f: u32, b: u32, seen: u32 }
+
+@repr(C)
+@derive(Copy)
+pub struct Tex { w: u32, h: u32, o: u32, n: u32 }
+
+@repr(C)
+@derive(Copy)
+pub struct Sfx { p: f32, o: u32, n: f32, l: f32, r: f32 }
+
+@repr(C)
+@derive(Copy)
+pub struct Voice {
+    i: u32
+    n: u32
+    c: u32
+    v: f32
+    f: f32
+    on: u32
+    p: [f32; 2]
+    e: [f32; 2]
+    s: [u32; 2]
+    m: [f32; 2]
+}
+
+/// The whole game. The busiest fields come first, where their offsets are shortest.
+@repr(C)
+pub struct G {
+    wp: u32
+    t: u32
+    tf: f32
+    skill: u32
+    ws: u32
+    mp: u32
+    hl: u32
+    tc: f32
+    wipe: u32
+    cs: f32
+    sn: f32
+    ar: u32
+    cm: u32
+    vz: f32
+    pain: u32
+    bonus: u32
+    level: u32
+    mw: u32
+    ez: f32
+    own: u32
+    at: u32
+    dir: u32
+    mode: u32
+    vx: f32
+    vy: f32
+    nw: u32
+    wy: f32
+    n: u32
+    mn: u32
+    flash: u32
+    swt: u32
+    next: u32
+    sky: u32
+    slime: u32
+    nuke: u32
+    a: f32
+    td: f32
+    ht: u32
+    wt: u32
+    refire: u32
+    bag: u32
+    key: u32
+    msg: u32
+    seed: u32
+    tcount: u32
+    mus: u32
+    ch: u32
+    open: u32
+    moving: u32
+    kills: u32
+    items: u32
+    secrets: u32
+    tk: u32
+    ti: u32
+    ts: u32
+    keys: u32
+    map: u32
+    pal: u32
+    gen: u32
+    s0: u32
+    skyt: u32
+    sws: u32
+    auto: u32
+    am: [u32; 3]
+    pw: [u32; 4]
+    l: [u32; 12]
+    c: [u32; 12]
+    ins: [u32; 16]
+    vol: [f32; 16]
+    bend: [f32; 16]
+    vel: [f32; 16]
+    sfx: [Sfx; 8]
+    melt: [i32; 160]
+    hi: [u32; 320]
+    lo: [u32; 320]
+    vo: [Voice; 24]
+    ms: [u32; 512]
+    tn: [Tex; 160]
+    sin: [f32; 1024]
+    sec: [Sector; 256]
+    sd: [Side; 2048]
+    fb: [u8; 64000]
+    old: [u8; 64000]
+    th: [Thing; 768]
+    ln: [Line; 1536]
+    zb: [f32; 64000]
+    tx: [u16; 1400000]
+    out: [u32; 64000]
+    aud: [f32; 2520]
+    wad: [u8; 8388608]
+}
+
+@derive(Copy)
+pub struct Kind { sp: u32, id: u16, hp: u16, fl: u16, f: u8, n: u8, tc: u8, r: u8, h: u8 }
+
+fn cc(s: [u8; 4]) -> u32 { s[0].to_u32() | (s[1].to_u32() << 8) | (s[2].to_u32() << 16) | (s[3].to_u32() << 24) }
+
+fn kind(id: u16, sp: [u8; 4], f: u8, n: u8, tc: u8, r: u8, h: u8, hp: u16, fl: u16) -> Kind {
+    Kind { sp: cc(sp), id, hp, fl, f, n, tc, r, h }
+}
+
+fn item(id: u16, sp: [u8; 4], n: u8, fl: u16) -> Kind { kind(id, sp, 0, n, 6, 20, 16, 0, 8 | fl) }
+
+/// A missile or barrel is followed by the kind it explodes into. A missile's `hp` is its speed.
+const KINDS: [Kind; 54] = [
+    kind(0, b"----", 0, 0, 0, 0, 0, 0, 0),
+    kind(1, b"PLAY", 0, 1, 9, 16, 56, 100, 3),
+    kind(3004, b"POSS", 0, 2, 9, 20, 56, 20, 131),
+    kind(9, b"SPOS", 0, 2, 9, 20, 56, 30, 131),
+    kind(3001, b"TROO", 0, 2, 9, 20, 56, 60, 131),
+    kind(3002, b"SARG", 0, 2, 9, 30, 56, 150, 131),
+    kind(58, b"SARG", 0, 2, 9, 30, 56, 150, 2179),
+    kind(3003, b"BOSS", 0, 2, 9, 24, 64, 1000, 131),
+    kind(0, b"BAL1", 0, 2, 4, 6, 8, 10, 84),
+    kind(0, b"BAL1", 2, 3, 6, 6, 8, 0, 112),
+    kind(0, b"BAL7", 0, 2, 4, 6, 16, 15, 84),
+    kind(0, b"BAL7", 2, 3, 6, 6, 16, 0, 112),
+    kind(0, b"MISL", 0, 1, 4, 11, 8, 20, 84),
+    kind(0, b"MISL", 1, 3, 6, 11, 8, 0, 112),
+    kind(2035, b"BAR1", 0, 2, 6, 10, 42, 20, 3),
+    kind(0, b"BEXP", 0, 5, 6, 10, 42, 0, 112),
+    kind(0, b"PUFF", 0, 4, 4, 4, 4, 0, 48),
+    kind(0, b"BLUD", 0, 3, 8, 4, 4, 0, 32),
+    kind(0, b"TFOG", 0, 10, 6, 4, 4, 0, 112),
+    kind(14, b"----", 0, 1, 9, 4, 4, 0, 0),
+    item(2001, b"SHOT", 1, 0),
+    item(2002, b"MGUN", 1, 0),
+    item(2003, b"LAUN", 1, 0),
+    item(2005, b"CSAW", 1, 0),
+    item(2007, b"CLIP", 1, 0),
+    item(2048, b"AMMO", 1, 0),
+    item(2008, b"SHEL", 1, 0),
+    item(2049, b"SBOX", 1, 0),
+    item(2010, b"ROCK", 1, 0),
+    item(2046, b"BROK", 1, 0),
+    item(8, b"BPAK", 1, 0),
+    item(2011, b"STIM", 1, 0),
+    item(2012, b"MEDI", 1, 0),
+    item(2014, b"BON1", 4, 256),
+    item(2015, b"BON2", 4, 256),
+    item(2013, b"SOUL", 4, 320),
+    item(2018, b"ARM1", 2, 0),
+    item(2019, b"ARM2", 2, 0),
+    item(5, b"BKEY", 2, 0),
+    item(6, b"YKEY", 2, 0),
+    item(13, b"RKEY", 2, 0),
+    item(2024, b"PINS", 4, 320),
+    item(2025, b"SUIT", 1, 64),
+    item(2045, b"PVIS", 2, 320),
+    item(2026, b"PMAP", 4, 320),
+    kind(2028, b"COLU", 0, 1, 9, 16, 48, 0, 65),
+    kind(48, b"ELEC", 0, 1, 9, 16, 128, 0, 1),
+    kind(46, b"TRED", 0, 4, 4, 16, 56, 0, 65),
+    kind(35, b"CBRA", 0, 1, 9, 16, 56, 0, 65),
+    kind(34, b"CAND", 0, 1, 9, 8, 16, 0, 64),
+    kind(24, b"POL5", 0, 1, 9, 8, 16, 0, 0),
+    kind(15, b"PLAY", 13, 1, 9, 8, 16, 0, 0),
+    kind(10, b"PLAY", 22, 1, 9, 8, 16, 0, 0),
+    kind(12, b"PLAY", 22, 1, 9, 8, 16, 0, 0),
+]
+
+/// How a monster moves, attacks, hurts and dies. A sound with a count picks one of that many numbered lumps.
+@derive(Copy)
+pub struct Monster {
+    spd: u8
+    pc: u8
+    tc: u8
+    hit: u8
+    pf: u8
+    df: u8
+    dn: u8
+    xn: u8
+    see: [u8; 8]
+    sn: u8
+    pain: [u8; 8]
+    die: [u8; 8]
+    kn: u8
+    act: [u8; 7]
+}
+
+const SARGE: Monster = Monster { spd: 10, pc: 180, tc: 2, hit: 2, pf: 7, df: 8, dn: 6, xn: 0, see: b"DSSGTSIT", sn: 1, pain: b"DSDMPAIN", die: b"DSSGTDTH", kn: 1, act: b"DSDMACT" }
+const MON: [Monster; 6] = [
+    Monster { spd: 8, pc: 200, tc: 4, hit: 1, pf: 6, df: 7, dn: 5, xn: 9, see: b"DSPOSIT1", sn: 3, pain: b"DSPOPAIN", die: b"DSPODTH1", kn: 3, act: b"DSBGACT" },
+    Monster { spd: 8, pc: 170, tc: 3, hit: 1, pf: 6, df: 7, dn: 5, xn: 9, see: b"DSPOSIT1", sn: 3, pain: b"DSPOPAIN", die: b"DSPODTH1", kn: 3, act: b"DSBGACT" },
+    Monster { spd: 8, pc: 200, tc: 3, hit: 2, pf: 7, df: 8, dn: 5, xn: 8, see: b"DSBGSIT1", sn: 2, pain: b"DSPOPAIN", die: b"DSBGDTH1", kn: 2, act: b"DSBGACT" },
+    SARGE,
+    SARGE,
+    Monster { spd: 8, pc: 50, tc: 3, hit: 2, pf: 7, df: 8, dn: 7, xn: 0, see: b"DSBRSSIT", sn: 1, pain: b"DSDMPAIN", die: b"DSBRSDTH", kn: 1, act: b"DSDMACT" },
+]
+
+/// Line specials as (special, trigger, action): trigger 0 use, 1 walk, 2 shoot, plus 4 when it repeats.
+/// Actions: d door, o open, c close then open, r raise to ceiling, s stairs, n donut, x exit, h secret exit,
+/// f raise to next floor, g the same and take the floor texture, l lower, t lower fast, p lift, i dim, e teleport.
+const SPECIALS: [(u8, u8, u8); 34] = [
+    (1, 4, 'd'), (26, 4, 'd'), (27, 4, 'd'), (28, 4, 'd'), (31, 0, 'o'), (32, 0, 'o'), (33, 0, 'o'), (34, 0, 'o'),
+    (2, 1, 'o'), (5, 1, 'r'), (7, 0, 's'), (8, 1, 's'), (9, 0, 'n'), (11, 0, 'x'), (16, 1, 'c'), (18, 0, 'f'), (20, 0, 'g'),
+    (22, 1, 'g'), (23, 0, 'l'), (35, 1, 'i'), (36, 1, 't'), (46, 6, 'o'), (51, 0, 'h'), (62, 4, 'p'), (63, 4, 'd'), (70, 4, 't'),
+    (76, 5, 'c'), (82, 5, 'l'), (86, 5, 'o'), (88, 5, 'p'), (90, 5, 'd'), (91, 5, 'r'), (98, 5, 't'), (103, 0, 'o'),
+]
+
+/// Weapon animations as (frame, tics) pairs; a lower-case frame is the one that fires.
+const ANIM: [str; 6] = ["B4c4D5C4B5", "A4b6C4B5", "A3a7B5C5D4C5B5A3A7", "a4b4", "B8b<", "a4b4"]
+const GUNS: [u32; 6] = [cc(b"PUNG"), cc(b"PISG"), cc(b"SHTG"), cc(b"CHGG"), cc(b"MISG"), cc(b"SAWG")]
+/// Which ammo each weapon burns; 3 is none.
+const AMMO: [u32; 6] = [3, 0, 1, 0, 2, 3]
+const MAXAMMO: [u32; 3] = [200, 50, 50]
+
+// ── Maths ──────────────────────────────────────────────────────────────────────────────────────
+
+@inline(never)
+fn sin(x: f32) -> f32 {
+    let q = x / (PI * 2.0)
+    q -= std.f32.floor(q + 0.5)
+    if q > 0.25 { q = 0.5 - q }
+    if q < -0.25 { q = -0.5 - q }
+    let z = q * PI * 2.0
+    let s = z * z
+    z * (1.0 - s * (0.166_666_67 - s * (0.008_333_333 - s * 0.000_195_152_96)))
+}
+
+fn cos(x: f32) -> f32 { sin(x + PI / 2.0) }
+
+@inline(never)
+fn atan2(y: f32, x: f32) -> f32 {
+    let p = std.f32.abs(x)
+    let q = std.f32.abs(y)
+    let a = min(p, q) / max(max(p, q), 0.000001)
+    let s = a * a
+    let r = a * (0.999_866 + s * (-0.330_299_5 + s * (0.180_141 + s * (-0.085_133 + s * 0.020_835_1))))
+    if q > p { r = PI / 2.0 - r }
+    if x < 0.0 { r = PI - r }
+    if y < 0.0 { -r } else { r }
+}
+
+@inline(never)
+fn exp2(x: f32) -> f32 {
+    let n = std.f32.floor(x)
+    let f = x - n
+    (1.0 + f * (0.693_147_2 + f * (0.240_226_5 + f * (0.055_504_1 + f * 0.011_122_2)))) * std.f32.from_bits((n.to_i32() + 127).to_u32() << 23)
+}
+
+fn hypot(x: f32, y: f32) -> f32 { std.f32.sqrt(x * x + y * y) }
+
+fn min(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+
+fn max(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+
+// ── WAD ────────────────────────────────────────────────────────────────────────────────────────
+
+fn b(g: G, o: u32) -> u32 { g.wad[o & 0x7fffff].to_u32() }
+
+@overflow(wrap)
+fn w(g: G, o: u32) -> u32 { b(g, o) | (b(g, o + 1) << 8) }
+
+@overflow(wrap)
+fn l(g: G, o: u32) -> u32 { w(g, o) | (w(g, o + 2) << 16) }
+
+fn sh(g: G, o: u32) -> f32 { w(g, o).to_i16().to_f32() }
+
+/// The newest lump called `name`, with `add` added to its last character.
+@overflow(wrap)
+@inline(never)
+fn find(g: G, name: [u8], add: u32) -> u32 {
+    let i = g.n
+    let len = name.len().to_u32()
+    while i > 0 {
+        i -= 1
+        let j: u32 = 0
+        while j < 8 {
+            let c: u32 = if j < len { name[j].to_u32() } else { 0 }
+            if j + 1 == len { c += add }
+            if b(g, g.dir + i * 16 + 8 + j) != c { break }
+            j += 1
+        }
+        if j == 8 { return i }
+    }
+    0
+}
+
+@overflow(wrap)
+fn off(g: G, i: u32) -> u32 { l(g, g.dir + i * 16) }
+
+fn lump(g: G, name: [u8], add: u32) -> u32 { off(g, find(g, name, add)) }
+
+/// The lump that shares its eight-byte name with the bytes at `o`.
+@overflow(wrap)
+fn twin(g: G, o: u32) -> u32 {
+    let i = g.n
+    while i > 0 {
+        i -= 1
+        let d = g.dir + i * 16 + 8
+        if l(g, d) == l(g, o) && l(g, d + 4) == l(g, o + 4) { return i }
+    }
+    0
+}
+
+/// The texture named at `o`, with `flip` xored into its first four letters; 0 is none.
+@overflow(wrap)
+fn texture(g: G, o: u32, flip: u32) -> u32 {
+    for i in 1..g.tcount {
+        let n = g.tn[i].n
+        if l(g, n) == l(g, o) ^ flip && l(g, n + 4) == l(g, o + 4) { return i }
+    }
+    0
+}
+
+@overflow(wrap)
+fn boot(mut g: G) {
+    g.n = l(g, 4)
+    g.dir = l(g, 8)
+    g.cm = lump(g, b"COLORMAP", 0)
+    g.pal = lump(g, b"PLAYPAL", 0)
+    g.gen = lump(g, b"GENMIDI", 0) + 8
+    g.s0 = find(g, b"S_START", 0)
+    g.sky = find(g, b"F_SKY1", 0)
+    g.nuke = find(g, b"NUKAGE1", 0)
+    for i in 0..1024u32 { g.sin[i] = sin(i.to_f32() * PI / 512.0) }
+    let t1 = lump(g, b"TEXTURE1", 0)
+    let pn = lump(g, b"PNAMES", 0) + 4
+    let at: u32 = 0
+    g.tcount = l(g, t1) + 1
+    for i in 1..g.tcount {
+        let o = t1 + l(g, t1 + i * 4)
+        let tw = w(g, o + 12)
+        let h = w(g, o + 14)
+        g.tn[i] = Tex { w: tw, h, o: at, n: o }
+        for j in 0..w(g, o + 20) {
+            let q = o + 22 + j * 10
+            let p = off(g, twin(g, pn + w(g, q + 4) * 8))
+            for c in 0..w(g, p) {
+                let x = w(g, q).to_i16().to_i32().to_u32() + c
+                if x < tw {
+                    let s = p + l(g, p + 8 + c * 4)
+                    while b(g, s) != 255 {
+                        for r in 0..b(g, s + 1) {
+                            let y = w(g, q + 2).to_i16().to_i32().to_u32() + b(g, s) + r
+                            if y < h { g.tx[at + x * h + y] = (256 | b(g, s + 3 + r)).to_u16() }
+                        }
+                        s += b(g, s + 1) + 4
+                    }
+                }
+            }
+        }
+        at += tw * h
+        if l(g, o) == cc(b"SKY1") { g.skyt = i }
+        if l(g, o) == cc(b"SLAD") && l(g, o + 4) == cc(b"RIP1") { g.slime = i }
+    }
+    go(mut g, 0, b"D_INTROA", 0)
+}
+
+// ── Drawing ────────────────────────────────────────────────────────────────────────────────────
+
+/// The first pixel whose centre is at or past `x`, no further than `hi`.
+fn px(x: f32, hi: u32) -> u32 { std.num.min(std.f32.ceil(x - 0.5).to_u32(), hi) }
+
+fn wrap(v: f32, m: u32) -> u32 {
+    let r = std.f32.floor(v).to_i32() % m.to_i32()
+    if r < 0 { (r + m.to_i32()).to_u32() } else { r.to_u32() }
+}
+
+/// The colormap offset for sector light `li` at depth `z`.
+@overflow(wrap)
+fn shade(g: G, li: u32, z: f32) -> u32 {
+    if g.pw[2] > 0 { return g.cm }
+    let k = std.num.min((li >> 4) + (if g.flash > 0 { 1 } else { 0 }), 15)
+    g.cm + std.num.min(((60 - k * 4).to_f32() - 1280.0 / (z + 16.0)).to_u32(), 31) * 256
+}
+
+/// Draw a patch with its top left corner at `x`, `y`; `cm` 0 is the spectre's shimmer.
+@overflow(wrap)
+@inline(never)
+fn patch(mut g: G, o: u32, x: f32, y: f32, sc: f32, z: f32, cm: u32, flip: bool) {
+    let pw = w(g, o)
+    for sx in px(x, 320)..px(x + pw.to_f32() * sc, 320) {
+        let c = std.num.min(((sx.to_f32() + 0.5 - x) / sc).to_u32(), pw - 1)
+        if flip { c = pw - 1 - c }
+        let p = o + l(g, o + 8 + c * 4)
+        while b(g, p) != 255 {
+            let top = y + b(g, p).to_f32() * sc
+            let n = b(g, p + 1)
+            for sy in px(top, 200)..px(top + n.to_f32() * sc, 200) {
+                let i = sy * 320 + sx
+                if z <= g.zb[i] {
+                    let v = p + 3 + std.num.min(((sy.to_f32() + 0.5 - top) / sc).to_u32(), n - 1)
+                    g.fb[i] = if cm == 0 { g.wad[(g.cm + 1536 + g.fb[(i + 320 * ((i + g.t) % 3)) % 53760].to_u32()) & 0x7fffff] } else { g.wad[(cm + b(g, v)) & 0x7fffff] }
+                    g.zb[i] = z
+                }
+            }
+            p += n + 4
+        }
+    }
+}
+
+/// Draw a named interface patch at its own offset.
+@overflow(wrap)
+@inline(never)
+fn hud(mut g: G, name: [u8], add: u32, x: f32, y: f32) {
+    let o = lump(g, name, add)
+    let cm = g.cm
+    patch(mut g, o, x - sh(g, o + 4), y - sh(g, o + 6), 1.0, -1.0, cm, false)
+}
+
+fn center(mut g: G, name: [u8], add: u32, y: f32) {
+    let x = 160.0 - sh(g, lump(g, name, add)) / 2.0
+    hud(mut g, name, add, x, y)
+}
+
+/// A right-aligned number.
+@overflow(wrap)
+fn number(mut g: G, name: [u8], v: u32, x: f32, y: f32, step: f32) {
+    let n = v
+    let at = x
+    loop {
+        at -= step
+        hud(mut g, name, n % 10, at, y)
+        n /= 10
+        if n == 0 { break }
+    }
+}
+
+@overflow(wrap)
+fn text(mut g: G, s: [u8], x: f32, y: f32) {
+    let at = x
+    for c in s {
+        if c > ' ' {
+            let v = c.to_u32()
+            let name: [u8; 8] = b"STCFN000"
+            name[5] = (48 + v / 100).to_u8()
+            name[6] = (48 + v / 10 % 10).to_u8()
+            name[7] = (48 + v % 10).to_u8()
+            hud(mut g, name, 0, at, y)
+            at += sh(g, lump(g, name, 0))
+        } else {
+            at += 4.0
+        }
+    }
+}
+
+/// One column of floor, ceiling or sky.
+@overflow(wrap)
+fn flat(mut g: G, x: u32, y0: u32, y1: u32, h: f32, f: u32, li: u32) {
+    let k = (159.5 - x.to_f32()) / 160.0
+    if f == g.sky {
+        let o = g.tn[g.skyt].o + wrap((g.a + atan2(k, 1.0)) * 162.974_66, 256) * 128
+        for y in y0..y1 { g.fb[y * 320 + x] = g.tx[o + ((y + 16) & 127)].to_u8() }
+        return
+    }
+    let o = off(g, f)
+    if f - g.nuke < 3 { o = off(g, g.nuke + (f - g.nuke + g.t / 8) % 3) }
+    let rx = g.cs - g.sn * k
+    let ry = g.sn + g.cs * k
+    for y in y0..y1 {
+        let d = (h - g.vz) * 160.0 / (83.5 - y.to_f32())
+        if d > 0.0 {
+            let i = y * 320 + x
+            let u = std.f32.floor(g.vx + d * rx).to_i32().to_u32() & 63
+            let v = std.f32.floor(-g.vy - d * ry).to_i32().to_u32() & 63
+            g.fb[i] = b(g, shade(g, li, d) + b(g, o + v * 64 + u)).to_u8()
+            // Sprites may hang a little below the floor they stand on.
+            g.zb[i] = d * 1.15 + 8.0
+        }
+    }
+}
+
+/// One column of wall; `top` is the world height of texture row 0.
+@overflow(wrap)
+fn wall(mut g: G, x: u32, y0: u32, y1: u32, tex: u32, u: f32, top: f32, z: f32, cm: u32, once: bool) {
+    if tex == 0 { return }
+    let t = tex
+    if t - g.slime < 3 { t = g.slime + (t - g.slime + g.t / 8) % 3 }
+    let q = g.tn[t]
+    let o = q.o + wrap(u, q.w) * q.h
+    for y in y0..y1 {
+        let v = top - g.vz - (83.5 - y.to_f32()) * z / 160.0
+        let i = y * 320 + x
+        if z <= g.zb[i] && !(once && (v < 0.0 || v >= q.h.to_f32())) {
+            let p = g.tx[o + wrap(v, q.h)].to_u32()
+            if p != 0 {
+                g.fb[i] = b(g, cm + (p & 255)).to_u8()
+                g.zb[i] = z
+            }
+        }
+    }
+}
+
+/// Draw seg `s`: its walls and the floor and ceiling in front of it, or only its see-through middle.
+@overflow(wrap)
+fn seg(mut g: G, s: u32, masked: bool) {
+    let o = g.l[5] + s * 12
+    let li = w(g, o + 6)
+    let ln = g.ln[li]
+    let back = w(g, o + 8) == 1
+    let side = g.sd[if back { ln.s1 } else { ln.s0 }]
+    let v1 = g.l[4] + w(g, o) * 4
+    let v2 = g.l[4] + w(g, o + 2) * 4
+    let ax = sh(g, v1) - g.vx
+    let ay = sh(g, v1 + 2) - g.vy
+    let bx = sh(g, v2) - g.vx
+    let by = sh(g, v2 + 2) - g.vy
+    let z1 = ax * g.cs + ay * g.sn
+    let z2 = bx * g.cs + by * g.sn
+    let s1 = ax * g.sn - ay * g.cs
+    let s2 = bx * g.sn - by * g.cs
+    let u1 = sh(g, o + 10) + side.x
+    let u2 = u1 + hypot(bx - ax, by - ay)
+    if ln.sp == 48 {
+        u1 += g.t.to_f32()
+        u2 += g.t.to_f32()
+    }
+    if z1 < 1.0 && z2 < 1.0 { return }
+    if z1 < 1.0 {
+        let k = (1.0 - z1) / (z2 - z1)
+        s1 += (s2 - s1) * k
+        u1 += (u2 - u1) * k
+        z1 = 1.0
+    }
+    if z2 < 1.0 {
+        let k = (1.0 - z2) / (z1 - z2)
+        s2 += (s1 - s2) * k
+        u2 += (u1 - u2) * k
+        z2 = 1.0
+    }
+    let p1 = 160.0 + s1 * 160.0 / z1
+    let p2 = 160.0 + s2 * 160.0 / z2
+    if p1 >= p2 { return }
+    g.ln[li].seen = 1
+    let f = g.sec[side.s]
+    let two = ln.b != NONE
+    let r = g.sec[if back { ln.f } else if two { ln.b } else { ln.f }]
+    let sky = two && f.cf == g.sky && r.cf == g.sky
+    if sky { f.c = r.c }
+    if two && side.mid != 0 && !masked && g.mn < 512 {
+        g.ms[g.mn] = s
+        g.mn += 1
+    }
+    let low = ln.fl & 16 != 0
+    let light = f.li
+    if ax == bx { light += 16 }
+    if ay == by && light > 15 { light -= 16 }
+    for x in px(p1, 320)..px(p2, 320) {
+        let hi = if masked { 0 } else { g.hi[x] }
+        let lo = if masked { 168 } else { g.lo[x] }
+        if hi < lo {
+            let k = (x.to_f32() + 0.5 - p1) / (p2 - p1)
+            let iz = 1.0 / z1 + (1.0 / z2 - 1.0 / z1) * k
+            let z = 1.0 / iz
+            let u = (u1 / z1 + (u2 / z2 - u1 / z1) * k) * z
+            let m = iz * 160.0
+            let cm = shade(g, light, z)
+            let yc = std.num.max(px(84.0 - (f.c - g.vz) * m, lo), hi)
+            let yf = std.num.max(px(84.0 - (f.f - g.vz) * m, lo), yc)
+            let yt = std.num.max(px(84.0 - (r.c - g.vz) * m, yf), yc)
+            let yb = std.num.max(px(84.0 - (r.f - g.vz) * m, yf), yt)
+            let h = g.tn[side.mid].h.to_f32()
+            if masked {
+                let top = if low { max(f.f, r.f) + h } else { min(f.c, r.c) }
+                wall(mut g, x, yt, yb, side.mid, u, top + side.y, z, cm, true)
+            } else {
+                flat(mut g, x, hi, yc, f.c, f.cf, f.li)
+                flat(mut g, x, yf, lo, f.f, f.ff, f.li)
+                if two {
+                    if r.c < f.c {
+                        let top = if ln.fl & 8 != 0 { f.c } else { r.c + g.tn[side.up].h.to_f32() }
+                        wall(mut g, x, yc, yt, side.up, u, top + side.y, z, cm, false)
+                    }
+                    if r.f > f.f {
+                        let top = if low { f.c } else { r.f }
+                        wall(mut g, x, yb, yf, side.lo, u, top + side.y, z, cm, false)
+                    }
+                    g.hi[x] = yt
+                    g.lo[x] = yb
+                } else {
+                    wall(mut g, x, yc, yf, side.mid, u, (if low { f.f + h } else { f.c }) + side.y, z, cm, false)
+                    g.hi[x] = 168
+                }
+                if g.hi[x] >= g.lo[x] { g.open -= 1 }
+            }
+        }
+    }
+}
+
+/// Which child of node `o` holds the point: 0 front, 1 back.
+fn behind(g: G, o: u32, x: f32, y: f32) -> u32 {
+    if (y - sh(g, o + 2)) * sh(g, o + 4) < sh(g, o + 6) * (x - sh(g, o)) { 0 } else { 1 }
+}
+
+@overflow(wrap)
+fn bsp(mut g: G, n: u32) {
+    if g.open == 0 { return }
+    if n >= 0x8000 {
+        let o = g.l[6] + (n - 0x8000) * 4
+        for i in 0..w(g, o) { seg(mut g, w(g, o + 2) + i, false) }
+        return
+    }
+    let o = g.l[7] + n * 28
+    let s = behind(g, o, g.vx, g.vy)
+    bsp(mut g, w(g, o + 24 + s * 2))
+    bsp(mut g, w(g, o + 26 - s * 2))
+}
+
+/// The sector that holds a point.
+@overflow(wrap)
+fn sector(g: G, x: f32, y: f32) -> u32 {
+    let n = g.c[7] - 1
+    while n < 0x8000 {
+        let o = g.l[7] + n * 28
+        n = w(g, o + 24 + behind(g, o, x, y) * 2)
+    }
+    let o = g.l[5] + w(g, g.l[6] + (n - 0x8000) * 4 + 2) * 12
+    let ln = g.ln[w(g, o + 6)]
+    if w(g, o + 8) == 1 { ln.b } else { ln.f }
+}
+
+/// Draw a sprite frame. `rot` is the eighth of a turn it is seen from; `x` and `y` place its origin.
+@overflow(wrap)
+fn sprite(mut g: G, sp: u32, fr: u32, rot: u32, x: f32, y: f32, sc: f32, z: f32, cm: u32) {
+    let i = g.s0
+    while i + 1 < g.n {
+        i += 1
+        let o = g.dir + i * 16 + 8
+        if l(g, o) == sp {
+            let one = b(g, o + 4) == 65 + fr && (b(g, o + 5) == 48 || b(g, o + 5) == 49 + rot)
+            if one || (b(g, o + 6) == 65 + fr && b(g, o + 7) == 49 + rot) {
+                let p = off(g, i)
+                let left = if one { sh(g, p + 4) } else { sh(g, p) - sh(g, p + 4) }
+                patch(mut g, p, x - left * sc, y - sh(g, p + 6) * sc, sc, z, cm, !one)
+                return
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+fn view(mut g: G) {
+    let me = g.th[0]
+    g.vx = me.x
+    g.vy = me.y
+    g.vz = min(g.ez, me.cz - 4.0)
+    g.a = me.a
+    g.cs = cos(g.a)
+    g.sn = sin(g.a)
+    for i in 0..64000u32 { g.zb[i] = FAR }
+    for x in 0..320u32 {
+        g.hi[x] = 0
+        g.lo[x] = 168
+    }
+    g.open = 320
+    g.mn = 0
+    bsp(mut g, g.c[7] - 1)
+    for i in 0..g.mn { seg(mut g, g.ms[i], true) }
+    for i in 1..768u32 {
+        let t = g.th[i]
+        let k = KINDS[t.k]
+        let dx = t.x - g.vx
+        let dy = t.y - g.vy
+        let z = dx * g.cs + dy * g.sn
+        if t.k > 0 && z > 4.0 {
+            let sc = 160.0 / z
+            let rot = wrap((atan2(dy, dx) - t.a) * 4.0 / PI + 4.5, 8)
+            let lit = t.fl & BRIGHT != 0 || (t.st == 2 && t.ph == 1 && t.k < 4)
+            let cm = if t.fl & FUZZ != 0 { 0 } else if lit { g.cm } else { shade(g, g.sec[sector(g, t.x, t.y)].li, z) }
+            sprite(mut g, k.sp, t.fr, rot, 160.0 + (dx * g.sn - dy * g.cs) * sc, 84.0 - (t.z - g.vz) * sc, sc, z, cm)
+        }
+    }
+    if me.hp > 0 {
+        let bob = min((me.mx * me.mx + me.my * me.my) / 4.0, 16.0)
+        let ph = g.t.to_f32() * PI / 35.0
+        let up = g.ws == 0
+        let x = if up { 1.0 + bob * cos(ph) } else { 1.0 }
+        let y = 16.0 + g.wy + (if up { bob * std.f32.abs(sin(ph)) } else { 0.0 })
+        let gun = GUNS[g.wp]
+        let fr: u32 = if up { if g.wp == 5 { 2 + (g.t / 4) % 2 } else { 0 } } else { (ANIM[g.wp].byte((g.ws * 2 - 2).to_u64()).to_u32() & 31) - 1 }
+        let cm = if g.pw[0] > 0 { 0 } else { shade(g, g.sec[sector(g, me.x, me.y)].li, 64.0) }
+        sprite(mut g, gun, fr, 0, x, y, 1.0, -1.0, cm)
+        if g.flash > 0 && AMMO[g.wp] < 3 {
+            let cm = g.cm
+            sprite(mut g, (gun & 0xffffff) | 0x46000000, if g.wp == 3 { fr } else { 0 }, 0, x, y, 1.0, -1.0, cm)
+        }
+    }
+}
+
+@overflow(wrap)
+fn automap(mut g: G) {
+    let me = g.th[0]
+    for i in 0..64000u32 { g.fb[i] = 0 }
+    for i in 0..g.c[2] + 3 {
+        let q = g.ln[std.num.min(i, 1535)]
+        let c: u8 = if q.b == NONE { 176 } else if g.sec[q.f].f != g.sec[q.b].f { 64 } else if g.sec[q.f].c != g.sec[q.b].c { 231 } else { 0 }
+        if q.seen == 0 && g.pw[3] == 0 { c = 0 }
+        if i >= g.c[2] {
+            let a = me.a + (i - g.c[2]).to_f32() * 2.4
+            q = Line { x: me.x, y: me.y, dx: cos(a) * 24.0, dy: sin(a) * 24.0, ..q }
+            c = 209
+        }
+        let n = max(std.f32.abs(q.dx), std.f32.abs(q.dy)) / 8.0
+        if c > 0 {
+            for j in 0..n.to_u32() + 1 {
+                let k = min(j.to_f32() / n, 1.0)
+                let x = std.f32.floor(160.0 + (q.x + q.dx * k - me.x) / 8.0).to_i32().to_u32()
+                let y = std.f32.floor(84.0 - (q.y + q.dy * k - me.y) / 8.0).to_i32().to_u32()
+                if x < 320 && y < 168 { g.fb[y * 320 + x] = c }
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+fn status(mut g: G) {
+    let hp = std.num.max(g.th[0].hp, 0).to_u32()
+    hud(mut g, b"STBAR", 0, 0.0, 168.0)
+    hud(mut g, b"STARMS", 0, 104.0, 168.0)
+    if AMMO[g.wp] < 3 { number(mut g, b"STTNUM0", g.am[AMMO[g.wp]], 44.0, 171.0, 14.0) }
+    number(mut g, b"STTNUM0", hp, 90.0, 171.0, 14.0)
+    hud(mut g, b"STTPRCNT", 0, 90.0, 171.0)
+    number(mut g, b"STTNUM0", g.ar, 221.0, 171.0, 14.0)
+    hud(mut g, b"STTPRCNT", 0, 221.0, 171.0)
+    for i in 0..6u32 {
+        let x = 111.0 + (i % 3).to_f32() * 12.0
+        let y = 172.0 + (i / 3).to_f32() * 10.0
+        if i < 4 && (g.own >> (i + 1)) & 1 != 0 { hud(mut g, b"STYSNUM2", i, x, y) } else { hud(mut g, b"STGNUM2", i, x, y) }
+    }
+    for i in 0..3u32 {
+        let y = 173.0 + i.to_f32() * 6.0
+        number(mut g, b"STYSNUM0", g.am[i], 288.0, y, 4.0)
+        number(mut g, b"STYSNUM0", MAXAMMO[i] << g.bag, 314.0, y, 4.0)
+        if (g.key >> i) & 1 != 0 { hud(mut g, b"STKEYS0", i, 239.0, 171.0 + i.to_f32() * 10.0) }
+    }
+    number(mut g, b"STYSNUM0", 0, 288.0, 191.0, 4.0)
+    number(mut g, b"STYSNUM0", 300 << g.bag, 314.0, 191.0, 4.0)
+    let hurt = std.num.min((100 - std.num.min(hp, 100)) / 20, 4)
+    if hp == 0 {
+        hud(mut g, b"STFDEAD0", 0, 143.0, 168.0)
+    } else if g.pain > 0 || g.refire > 9 {
+        hud(mut g, b"STFKILL0", hurt, 143.0, 168.0)
+    } else if g.bonus > 6 {
+        hud(mut g, b"STFEVL0", hurt, 143.0, 168.0)
+    } else {
+        let name: [u8; 7] = b"STFST00"
+        name[5] += hurt.to_u8()
+        hud(mut g, name, (g.t / 17 * 7 / 3) % 3, 143.0, 168.0)
+    }
+    if g.msg > 0 { text(mut g, b"YOU NEED A KEY", 0.0, 0.0) }
+}
+// ── World ──────────────────────────────────────────────────────────────────────────────────────
+
+@overflow(wrap)
+fn rnd(mut g: G) -> u32 {
+    g.seed = g.seed * 1_103_515_245 + 12345
+    (g.seed >> 16) & 255
+}
+
+/// A bell-shaped random angle, as far as `k` either way.
+fn spread(mut g: G, k: f32) -> f32 {
+    let p = rnd(mut g).to_f32()
+    let q = rnd(mut g).to_f32()
+    (p - q) / 255.0 * k
+}
+
+/// `m` times a die of `n` sides.
+@overflow(wrap)
+fn roll(mut g: G, n: u32, m: u32) -> i32 { ((rnd(mut g) % n + 1) * m).to_i32() }
+
+@overflow(wrap)
+fn sound(mut g: G, name: [u8], many: u32, x: f32, y: f32) {
+    let v = if many > 1 { rnd(mut g) % many } else { 0 }
+    let o = lump(g, name, v)
+    let dx = x - g.th[0].x
+    let dy = y - g.th[0].y
+    let d = hypot(dx, dy)
+    let vol = std.f32.clamp((1200.0 - d) / 1040.0, 0.0, 1.0) * 0.4
+    if vol == 0.0 { return }
+    let pan = if d < 1.0 { 0.0 } else { (dx * sin(g.th[0].a) - dy * cos(g.th[0].a)) / d * 0.6 }
+    g.ch = (g.ch + 1) % 8
+    g.sfx[g.ch] = Sfx { p: 0.0, o: o + 24, n: l(g, o + 4).to_f32() - 34.0, l: vol * (1.0 - pan), r: vol * (1.0 + pan) }
+}
+
+fn cry(mut g: G, i: u32, name: [u8], many: u32) {
+    let t = g.th[i]
+    sound(mut g, name, many, t.x, t.y)
+}
+
+@overflow(wrap)
+fn spawn(mut g: G, k: u32, x: f32, y: f32, z: f32) -> u32 {
+    let i: u32 = 1
+    while i < 767 && g.th[i].k > 0 { i += 1 }
+    let q = KINDS[k]
+    let s = g.sec[sector(g, x, y)]
+    g.th[i] = Thing {
+        k, x, y, z: if z < -30000.0 { s.f } else { z }, mx: 0.0, my: 0.0, mz: 0.0, a: 0.0, r: q.r.to_f32(), h: q.h.to_f32(), fz: s.f, cz: s.c,
+        hp: q.hp.to_i32(), fl: q.fl.to_u32(), st: 0, ph: 0, fr: q.f.to_u32(), tm: q.tc.to_u32(), tg: NONE, dir: 8, mc: 0, rt: 8,
+    }
+    i
+}
+
+/// Turn a missile or a barrel into its explosion.
+@overflow(wrap)
+fn boom(mut g: G, i: u32) {
+    let t = g.th[i]
+    let q = KINDS[t.k + 1]
+    g.th[i] = Thing { k: t.k + 1, mx: 0.0, my: 0.0, mz: 0.0, fl: q.fl.to_u32(), fr: q.f.to_u32(), tm: q.tc.to_u32(), ph: 0, ..t }
+    if t.k > 11 { cry(mut g, i, b"DSBAREXP", 0) } else { cry(mut g, i, b"DSFIRXPL", 0) }
+    if t.k == 12 { blast(mut g, i) }
+}
+
+/// Splash damage, by whoever `i` belongs to.
+@overflow(wrap)
+fn blast(mut g: G, i: u32) {
+    let t = g.th[i]
+    for j in 0..768u32 {
+        let q = g.th[j]
+        let d = max(max(std.f32.abs(q.x - t.x), std.f32.abs(q.y - t.y)) - q.r, 0.0)
+        if q.fl & SHOOT != 0 && d < 128.0 && sees(mut g, i, j) { hurt(mut g, j, (128.0 - d).to_i32(), t.tg, t.x, t.y) }
+    }
+}
+
+/// Would thing `i` fit at a point? Leaves the floor, ceiling and lowest floor there in `tf`, `tc`
+/// and `td`, and what stopped it in `hl` or `ht`.
+@overflow(wrap)
+fn fit(mut g: G, i: u32, x: f32, y: f32) -> bool {
+    let t = g.th[i]
+    let s = g.sec[sector(g, x, y)]
+    g.tf = s.f
+    g.tc = s.c
+    g.td = s.f
+    g.hl = NONE
+    g.ht = NONE
+    for j in 0..768u32 {
+        let q = g.th[j]
+        let r = t.r + q.r
+        if q.fl & (SOLID | SHOOT) != 0 && j != i && std.f32.abs(q.x - x) < r && std.f32.abs(q.y - y) < r && t.fl & (SOLID | MISSILE) != 0 {
+            if t.fl & MISSILE == 0 || (j != t.tg && t.z < q.z + q.h && t.z + t.h > q.z) {
+                g.ht = j
+                return false
+            }
+        }
+    }
+    for j in 0..g.c[2] {
+        let n = g.ln[j]
+        let px = x - n.x
+        let py = y - n.y
+        let inx = min(n.dx, 0.0) < px + t.r && max(n.dx, 0.0) > px - t.r
+        let iny = min(n.dy, 0.0) < py + t.r && max(n.dy, 0.0) > py - t.r
+        if inx && iny && std.f32.abs(n.dx * py - n.dy * px) < t.r * (std.f32.abs(n.dx) + std.f32.abs(n.dy)) {
+            if n.b == NONE || (t.fl & MISSILE == 0 && n.fl & 1 != 0) || (t.fl & MONSTER != 0 && n.fl & 2 != 0) {
+                g.hl = j
+                return false
+            }
+            let p = g.sec[n.f]
+            let q = g.sec[n.b]
+            let top = min(p.c, q.c)
+            let bot = max(p.f, q.f)
+            if top - bot < t.h || bot - t.z > 24.0 || top - t.z < t.h { g.hl = j }
+            g.tc = min(g.tc, top)
+            g.tf = max(g.tf, bot)
+            g.td = min(g.td, min(p.f, q.f))
+        }
+    }
+    true
+}
+
+/// Move thing `i` to a point if it fits.
+@overflow(wrap)
+fn put(mut g: G, i: u32, x: f32, y: f32) -> bool {
+    if !fit(mut g, i, x, y) { return false }
+    let t = g.th[i]
+    if t.fl & MISSILE != 0 {
+        if g.tf > t.z || g.tc < t.z + t.h { return false }
+    } else if g.tc - g.tf < t.h || g.tc - t.z < t.h || g.tf - t.z > 24.0 || (t.fl & MONSTER != 0 && g.tf - g.td > 24.0) {
+        return false
+    }
+    g.hl = NONE
+    g.th[i].x = x
+    g.th[i].y = y
+    g.th[i].fz = g.tf
+    g.th[i].cz = g.tc
+    if t.fl & MISSILE == 0 { g.th[i].z = max(t.z, g.tf) }
+    if i == 0 || t.fl & MONSTER != 0 {
+        for j in 0..g.c[2] {
+            let n = g.ln[j]
+            if n.sp != 0 {
+                let p = (t.y - n.y) * n.dx < (t.x - n.x) * n.dy
+                let q = (y - n.y) * n.dx < (x - n.x) * n.dy
+                let k = ((x - n.x) * n.dx + (y - n.y) * n.dy) / (n.dx * n.dx + n.dy * n.dy)
+                if p != q && k > -0.01 && k < 1.01 { pull(mut g, j, 1, i, !p) }
+            }
+        }
+    }
+    true
+}
+
+/// How far a ray gets, from 0 to 1, leaving the line that stopped it in `hl`. With `use` it stops at any special.
+@overflow(wrap)
+fn trace(mut g: G, x: f32, y: f32, z: f32, dx: f32, dy: f32, dz: f32, use: bool) -> f32 {
+    let best: f32 = 1.0
+    g.hl = NONE
+    for j in 0..g.c[2] {
+        let n = g.ln[j]
+        let d = dx * n.dy - dy * n.dx
+        let px = n.x - x
+        let py = n.y - y
+        let t = (px * n.dy - py * n.dx) / d
+        let u = (px * dy - py * dx) / d
+        if d != 0.0 && t > 0.0 && t < best && u >= 0.0 && u <= 1.0 {
+            let shut = n.b == NONE || (use && n.sp != 0)
+            if !shut {
+                let p = g.sec[n.f]
+                let q = g.sec[n.b]
+                let h = z + dz * t
+                let top = min(p.c, q.c)
+                let bot = max(p.f, q.f)
+                shut = if use { top <= bot } else { h <= bot || h >= top }
+            }
+            if shut {
+                best = t
+                g.hl = j
+            }
+        }
+    }
+    best
+}
+
+/// Can thing `i` see any of thing `j`?
+fn sees(mut g: G, i: u32, j: u32) -> bool {
+    let t = g.th[i]
+    let q = g.th[j]
+    let z = t.z + t.h * 0.75
+    trace(mut g, t.x, t.y, z, q.x - t.x, q.y - t.y, q.z + q.h * 0.9 - z, false) >= 1.0 || trace(mut g, t.x, t.y, z, q.x - t.x, q.y - t.y, q.z + 8.0 - z, false) >= 1.0
+}
+
+/// The nearest thing thing `i` can hit along angle `a`, or `NONE`.
+@overflow(wrap)
+fn aim(mut g: G, i: u32, a: f32, range: f32) -> u32 {
+    let t = g.th[i]
+    let c = cos(a)
+    let s = sin(a)
+    let best = range
+    let hit: u32 = NONE
+    for j in 0..768u32 {
+        let q = g.th[j]
+        let dx = q.x - t.x
+        let dy = q.y - t.y
+        let d = dx * c + dy * s
+        if q.fl & SHOOT != 0 && j != i && d > 0.0 && d - q.r < best && std.f32.abs(dx * s - dy * c) < q.r && std.f32.abs(q.z - t.z) < d * 0.7 + 32.0 && sees(mut g, i, j) {
+            best = d - q.r
+            hit = j
+        }
+    }
+    hit
+}
+
+/// A bullet or a punch. Returns what it hit.
+@overflow(wrap)
+fn shoot(mut g: G, i: u32, a: f32, range: f32, dmg: i32) -> u32 {
+    let t = g.th[i]
+    let c = cos(a)
+    let s = sin(a)
+    let j = aim(mut g, i, a, range)
+    if j != NONE {
+        let q = g.th[j]
+        let d = hypot(q.x - t.x, q.y - t.y) - q.r
+        let k: u32 = if q.fl & MONSTER != 0 || j == 0 { 17 } else { 16 }
+        let up = spread(mut g, 8.0)
+        let _ = spawn(mut g, k, t.x + c * d, t.y + s * d, q.z + q.h * 0.6 + up)
+        hurt(mut g, j, dmg, i, t.x, t.y)
+        return j
+    }
+    let z = t.z + 36.0
+    let d = trace(mut g, t.x, t.y, z, c * range, s * range, 0.0, false) * range - 4.0
+    if g.hl != NONE {
+        let hl = g.hl
+        let up = spread(mut g, 4.0)
+        let _ = spawn(mut g, 16, t.x + c * d, t.y + s * d, z + up)
+        pull(mut g, hl, 2, i, true)
+    }
+    j
+}
+
+/// Launch missile kind `k` from thing `i`, at thing `j` if there is one.
+@overflow(wrap)
+fn launch(mut g: G, i: u32, k: u32, a: f32, j: u32) {
+    let t = g.th[i]
+    let m = spawn(mut g, k, t.x, t.y, t.z + 32.0)
+    let spd = KINDS[k].hp.to_f32()
+    let ang = a
+    if j != NONE {
+        let q = g.th[j]
+        let d = hypot(q.x - t.x, q.y - t.y)
+        g.th[m].mz = (q.z - t.z) / max(d, 1.0) * spd
+        if i != 0 {
+            ang = atan2(q.y - t.y, q.x - t.x)
+            if g.pw[0] > 0 { ang += spread(mut g, 0.4) }
+        }
+    }
+    g.th[m].a = ang
+    g.th[m].mx = cos(ang) * spd
+    g.th[m].my = sin(ang) * spd
+    g.th[m].tg = i
+    if k == 12 { cry(mut g, i, b"DSRLAUNC", 0) } else { cry(mut g, i, b"DSFIRSHT", 0) }
+}
+
+/// Hurt thing `j`. `src` is who did it, and the push comes from `x`, `y`.
+@overflow(wrap)
+fn hurt(mut g: G, j: u32, amount: i32, src: u32, x: f32, y: f32) {
+    let t = g.th[j]
+    if t.fl & SHOOT == 0 { return }
+    let dmg = amount
+    let mass: f32 = if t.k == 7 { 1000.0 } else if t.k == 5 || t.k == 6 { 400.0 } else { 100.0 }
+    let a = atan2(t.y - y, t.x - x)
+    if x != t.x || y != t.y {
+        g.th[j].mx += cos(a) * dmg.to_f32() * 12.5 / mass
+        g.th[j].my += sin(a) * dmg.to_f32() * 12.5 / mass
+    }
+    if j == 0 {
+        if g.skill == 0 { dmg /= 2 }
+        if g.at > 0 {
+            let save = std.num.min(dmg / (4 - g.at).to_i32(), g.ar.to_i32())
+            g.ar -= save.to_u32()
+            if g.ar == 0 { g.at = 0 }
+            dmg -= save
+        }
+        g.pain = std.num.min(g.pain + dmg.to_u32(), 100)
+    }
+    let hp = t.hp - dmg
+    g.th[j].hp = hp
+    if hp <= 0 {
+        if t.k == 14 {
+            g.th[j].tg = src
+            boom(mut g, j)
+            return
+        }
+        g.th[j].fl = t.fl & ~3u32
+        g.th[j].h = t.h / 4.0
+        g.th[j].st = 4
+        g.th[j].ph = 0
+        if j == 0 {
+            cry(mut g, 0, b"DSPLDETH", 0)
+            return
+        }
+        g.kills += 1
+        let m = MON[t.k - 2]
+        g.th[j].tm = 6
+        g.th[j].fr = m.df.to_u32()
+        if m.xn.to_u32() > 0 && hp < 0 - KINDS[t.k].hp.to_i32() {
+            g.th[j].fr = m.df.to_u32() + m.dn.to_u32()
+            g.th[j].rt = m.xn.to_u32()
+            cry(mut g, j, b"DSSLOP", 0)
+        } else {
+            g.th[j].rt = m.dn.to_u32()
+            cry(mut g, j, m.die, m.kn.to_u32())
+        }
+        if t.k < 4 {
+            let d = spawn(mut g, if t.k == 2 { 24 } else { 20 }, t.x, t.y, -32000.0)
+            g.th[d].fl |= DROPPED
+        }
+        if t.k == 7 {
+            let left: u32 = 0
+            for q in g.th { if q.k == 7 && q.hp > 0 { left += 1 } }
+            if left == 0 { tagged(mut g, 666, 'l', 0) }
+        }
+        return
+    }
+    if t.fl & MONSTER == 0 {
+        if j == 0 { cry(mut g, 0, b"DSPLPAIN", 0) }
+        return
+    }
+    if src != NONE && src != j && (src == 0 || g.th[src].k != t.k) { g.th[j].tg = src }
+    let m = MON[t.k - 2]
+    if rnd(mut g) < m.pc {
+        g.th[j].st = 3
+        g.th[j].fr = m.pf.to_u32()
+        g.th[j].tm = 6
+        cry(mut g, j, m.pain, 0)
+    } else if t.st == 0 {
+        g.th[j].st = 1
+    }
+}
+
+// ── Doors, lifts and switches ──────────────────────────────────────────────────────────────────
+
+/// Look at a sector's neighbours: 0 lowest floor, 1 highest floor, 2 next floor up, 3 lowest ceiling, 4 dimmest light.
+@overflow(wrap)
+fn near(g: G, s: u32, how: u32) -> f32 {
+    let me = g.sec[s]
+    let v = if how == 0 { me.f } else if how == 1 { -500.0 } else if how == 4 { me.base.to_f32() } else { FAR }
+    for i in 0..g.c[2] {
+        let n = g.ln[i]
+        if n.b != NONE && (n.f == s || n.b == s) {
+            let o = g.sec[if n.f == s { n.b } else { n.f }]
+            v = match how {
+                0 => min(v, o.f),
+                1 => max(v, o.f),
+                2 => if o.f > me.f { min(v, o.f) } else { v },
+                3 => min(v, o.c),
+                _ => min(v, o.base.to_f32()),
+            }
+        }
+    }
+    v
+}
+
+/// Send a floor (1) or ceiling (2) to `dst`; after `wait` tics it goes on to `ret`.
+@overflow(wrap)
+fn send(mut g: G, s: u32, mv: u32, dst: f32, spd: f32, wait: u32, ret: f32) {
+    g.sec[s].mv = mv
+    g.sec[s].dst = dst
+    g.sec[s].spd = spd
+    g.sec[s].wait = wait
+    g.sec[s].ret = ret
+    g.sec[s].hold = 0
+    rumble(mut g, s)
+}
+
+/// The noise a sector makes when it sets off.
+@overflow(wrap)
+fn rumble(mut g: G, s: u32) {
+    let q = g.sec[s]
+    for i in 0..g.c[2] {
+        let n = g.ln[i]
+        if n.f == s || n.b == s {
+            if q.mv == 1 {
+                sound(mut g, b"DSPSTART", 0, n.x, n.y)
+            } else if q.dst > q.c {
+                sound(mut g, b"DSDOROPN", 0, n.x, n.y)
+            } else {
+                sound(mut g, b"DSDORCLS", 0, n.x, n.y)
+            }
+            return
+        }
+    }
+}
+
+/// Start action `a` on sector `s`; `n` is the line that asked.
+@overflow(wrap)
+fn act(mut g: G, s: u32, a: u8, n: u32) {
+    let q = g.sec[s]
+    if q.mv != 0 && a != 'i' { return }
+    match a {
+        'd' => send(mut g, s, 2, near(g, s, 3) - 4.0, 2.0, 150, q.f),
+        'o' => send(mut g, s, 2, near(g, s, 3) - 4.0, 2.0, 0, 0.0),
+        'c' => send(mut g, s, 2, q.f, 2.0, 1050, q.c),
+        'r' => send(mut g, s, 1, min(near(g, s, 3), q.c), 1.0, 0, 0.0),
+        'f' => send(mut g, s, 1, near(g, s, 2), 1.0, 0, 0.0),
+        'g' => {
+            g.sec[s].ff = g.sec[g.ln[n].f].ff
+            g.sec[s].sp = 0
+            send(mut g, s, 1, near(g, s, 2), 0.5, 0, 0.0)
+        }
+        'l' => send(mut g, s, 1, near(g, s, 0), 1.0, 0, 0.0),
+        't' => {
+            let h = near(g, s, 1)
+            send(mut g, s, 1, if h != q.f { h + 8.0 } else { h }, 4.0, 0, 0.0)
+        }
+        'p' => send(mut g, s, 1, near(g, s, 0), 4.0, 105, q.f),
+        'i' => {
+            g.sec[s].base = 35
+            g.sec[s].sp = 0
+        }
+        's' => {
+            let at = s
+            let h = q.f
+            let i: u32 = 0
+            while i < g.c[2] {
+                if i == 0 {
+                    h += 8.0
+                    send(mut g, at, 1, h, 0.25, 0, 0.0)
+                }
+                let e = g.ln[i]
+                i += 1
+                if e.f == at && e.b != NONE && g.sec[e.b].ff == q.ff && g.sec[e.b].mv == 0 {
+                    at = e.b
+                    i = 0
+                }
+            }
+        }
+        _ => {
+            // The donut: the ring rises and the hole sinks to the floor outside.
+            for i in 0..g.c[2] {
+                let e = g.ln[i]
+                if e.b != NONE && (e.f == s || e.b == s) {
+                    let ring = if e.f == s { e.b } else { e.f }
+                    for j in 0..g.c[2] {
+                        let o = g.ln[j]
+                        if o.b != NONE && (o.f == ring || o.b == ring) && o.f != s && o.b != s {
+                            let out = g.sec[if o.f == ring { o.b } else { o.f }]
+                            g.sec[ring].ff = out.ff
+                            g.sec[ring].sp = 0
+                            send(mut g, ring, 1, out.f, 0.5, 0, 0.0)
+                            send(mut g, s, 1, out.f, 0.5, 0, 0.0)
+                            return
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+fn tagged(mut g: G, tag: u32, a: u8, n: u32) {
+    for s in 0..g.c[8] { if g.sec[s].tag == tag { act(mut g, s, a, n) } }
+}
+
+/// Swap SW1 and SW2 textures on a side.
+@overflow(wrap)
+fn press(mut g: G, s: u32) {
+    let q = g.sd[s]
+    for i in 0..3u32 {
+        let t = if i == 0 { q.up } else if i == 1 { q.lo } else { q.mid }
+        let n = g.tn[t].n
+        if t > 0 && l(g, n) & 0xffff == 0x5753 {
+            let v = texture(g, n, 0x30000)
+            if v > 0 { if i == 0 { g.sd[s].up = v } else if i == 1 { g.sd[s].lo = v } else { g.sd[s].mid = v } }
+        }
+    }
+}
+
+/// Thing `i` uses (0), crosses (1) or shoots (2) line `n`.
+@overflow(wrap)
+fn pull(mut g: G, n: u32, how: u32, i: u32, front: bool) {
+    let q = g.ln[n]
+    if q.sp == 97 && how == 1 && front {
+        for s in 0..g.c[8] {
+            if g.sec[s].tag == q.tag {
+                for j in 1..768u32 {
+                    let e = g.th[j]
+                    if e.k == 19 && sector(g, e.x, e.y) == s {
+                        let t = g.th[i]
+                        g.th[i] = Thing { x: e.x, y: e.y, z: g.sec[s].f, a: e.a, mx: 0.0, my: 0.0, mz: 0.0, fz: g.sec[s].f, cz: g.sec[s].c, ..t }
+                        if i == 0 { g.ez = g.sec[s].f + 41.0 }
+                        for f in 0..2u32 {
+                            let x = if f == 0 { t.x } else { e.x + cos(e.a) * 20.0 }
+                            let y = if f == 0 { t.y } else { e.y + sin(e.a) * 20.0 }
+                            let p = spawn(mut g, 18, x, y, -32000.0)
+                            cry(mut g, p, b"DSTELEPT", 0)
+                        }
+                        return
+                    }
+                }
+            }
+        }
+        return
+    }
+    for e in SPECIALS {
+        let sp = e.0.to_u32()
+        if sp == q.sp && e.1.to_u32() & 3 == how {
+            // Monsters only open plain doors and ride lifts.
+            if i != 0 && sp != 1 && sp != 88 { return }
+            let key: u32 = match sp {
+                26 | 32 => 1,
+                27 | 34 => 2,
+                28 | 33 => 4,
+                _ => 0,
+            }
+            if key & ~g.key != 0 {
+                g.msg = 70
+                cry(mut g, 0, b"DSOOF", 0)
+                return
+            }
+            if how == 0 && (sp == 1 || (sp > 25 && sp < 35)) {
+                let s = g.sec[q.b]
+                if s.mv == 2 {
+                    // A door in motion turns around; monsters only ever hold it open.
+                    if s.dst == s.f && s.wait == 0 {
+                        send(mut g, q.b, 2, near(g, q.b, 3) - 4.0, 2.0, 150, s.f)
+                    } else if i == 0 {
+                        send(mut g, q.b, 2, s.f, 2.0, 0, 0.0)
+                    }
+                } else {
+                    act(mut g, q.b, e.2, n)
+                }
+            } else if e.2 == 'x' || e.2 == 'h' {
+                leave(mut g, e.2 == 'h')
+            } else {
+                tagged(mut g, q.tag, e.2, n)
+            }
+            if how != 1 && sp != 1 && (sp < 26 || sp > 34) {
+                press(mut g, q.s0)
+                sound(mut g, b"DSSWTCHN", 0, g.th[0].x, g.th[0].y)
+                if e.1 > 3 {
+                    g.sws = q.s0
+                    g.swt = 35
+                }
+            }
+            if e.1 < 4 { g.ln[n].sp = 0 }
+            return
+        }
+    }
+}
+
+/// Move doors, lifts and floors, and flicker the lights.
+@overflow(wrap)
+fn sectors(mut g: G) {
+    g.moving = 0
+    for s in 0..g.c[8] {
+        let q = g.sec[s]
+        let dim = near(g, s, 4).to_u32()
+        let t = g.t
+        g.sec[s].li = match q.sp {
+            1 => if (t / 4 * 7919 + s * 31) % 11 < 2 { dim } else { q.base },
+            2 | 4 => if (t + s * 7) % 20 > 4 { dim } else { q.base },
+            3 => if (t + s * 7) % 40 > 4 { dim } else { q.base },
+            12 => if t % 40 > 4 { dim } else { q.base },
+            13 => if t % 20 > 4 { dim } else { q.base },
+            8 => {
+                let d = std.num.max(q.base - dim, 8)
+                let p = t * 8 % (d * 2)
+                q.base - (if p > d { d * 2 - p } else { p })
+            }
+            _ => q.base,
+        }
+        if q.mv != 0 {
+            g.moving = 1
+            if q.hold > 0 {
+                g.sec[s].hold -= 1
+                if q.hold == 1 { send(mut g, s, q.mv, q.ret, q.spd, 0, 0.0) }
+            } else {
+                let h = if q.mv == 1 { q.f } else { q.c }
+                let v = if h < q.dst { min(h + q.spd, q.dst) } else { max(h - q.spd, q.dst) }
+                if q.mv == 1 { g.sec[s].f = v } else { g.sec[s].c = v }
+                let jam = false
+                if (v > h) == (q.mv == 1) && g.sec[s].c - g.sec[s].f < 72.0 {
+                    for i in 0..768u32 {
+                        let t = g.th[i]
+                        if t.fl & SHOOT != 0 && !jam {
+                            let _ = fit(mut g, i, t.x, t.y)
+                            jam = g.tc - g.tf < t.h && t.cz - t.fz >= t.h
+                        }
+                    }
+                }
+                if jam {
+                    g.sec[s].f = q.f
+                    g.sec[s].c = q.c
+                    if q.mv == 2 { send(mut g, s, 2, near(g, s, 3) - 4.0, q.spd, 150, q.f) }
+                } else if v == q.dst {
+                    if q.wait > 0 { g.sec[s].hold = q.wait } else { g.sec[s].mv = 0 }
+                }
+            }
+        }
+    }
+    if g.swt > 0 {
+        g.swt -= 1
+        if g.swt == 0 { press(mut g, g.sws) }
+    }
+}
+
+// ── Monsters ───────────────────────────────────────────────────────────────────────────────────
+
+/// Take one step in direction `d` (eighths of a turn, 8 is none), opening a door in the way.
+@overflow(wrap)
+fn step(mut g: G, i: u32, d: u32) -> bool {
+    g.th[i].dir = d
+    if d == 8 { return false }
+    let t = g.th[i]
+    let a = d.to_f32() * PI / 4.0
+    let spd = MON[t.k - 2].spd.to_f32()
+    if put(mut g, i, t.x + cos(a) * spd, t.y + sin(a) * spd) { return true }
+    let hl = g.hl
+    if hl != NONE && g.ln[hl].sp == 1 && g.ln[hl].b != NONE {
+        if g.sec[g.ln[hl].b].mv == 0 { pull(mut g, hl, 0, i, true) }
+        return true
+    }
+    false
+}
+
+/// Pick a new direction towards the target.
+@overflow(wrap)
+fn steer(mut g: G, i: u32) {
+    let t = g.th[i]
+    let q = g.th[t.tg]
+    let dx = q.x - t.x
+    let dy = q.y - t.y
+    let back: u32 = if t.dir == 8 { 9 } else { (t.dir + 4) & 7 }
+    let p: u32 = if dx > 10.0 { 0 } else if dx < -10.0 { 4 } else { 8 }
+    let r: u32 = if dy > 10.0 { 2 } else if dy < -10.0 { 6 } else { 8 }
+    g.th[i].mc = rnd(mut g) & 15
+    if p != 8 && r != 8 {
+        let d: u32 = if p == 0 { if r == 2 { 1 } else { 7 } } else if r == 2 { 3 } else { 5 }
+        if d != back && step(mut g, i, d) { return }
+    }
+    if rnd(mut g) > 200 || std.f32.abs(dy) > std.f32.abs(dx) {
+        let s = p
+        p = r
+        r = s
+    }
+    if p != back && step(mut g, i, p) { return }
+    if r != back && step(mut g, i, r) { return }
+    if step(mut g, i, t.dir) { return }
+    let s = rnd(mut g)
+    for j in 0..8u32 {
+        let d = if s & 1 == 0 { j } else { 7 - j }
+        if d != back && step(mut g, i, d) { return }
+    }
+    if back < 8 && step(mut g, i, back) { return }
+    g.th[i].dir = 8
+}
+
+@overflow(wrap)
+fn chase(mut g: G, i: u32) {
+    let t = g.th[i]
+    let m = MON[t.k - 2]
+    if t.rt > 0 { g.th[i].rt -= 1 }
+    if t.dir < 8 { g.th[i].a = t.dir.to_f32() * PI / 4.0 }
+    if t.tg == NONE || g.th[t.tg].hp <= 0 {
+        g.th[i].tg = 0
+        if g.th[0].hp <= 0 { g.th[i].st = 0 }
+        return
+    }
+    let q = g.th[t.tg]
+    let d = hypot(q.x - t.x, q.y - t.y)
+    let near = t.k > 3 && d < 44.0 + q.r
+    let far = min(d - (if t.k > 3 { 64.0 } else { 192.0 }), 200.0)
+    let shot = t.k != 5 && t.k != 6 && t.mc == 0 && t.rt == 0 && rnd(mut g).to_f32() >= far
+    if (near || shot) && sees(mut g, i, t.tg) {
+        g.th[i].st = 2
+        g.th[i].ph = 0
+        g.th[i].fr = 4
+        g.th[i].tm = 8
+        g.th[i].mc = 1
+        g.th[i].a = atan2(q.y - t.y, q.x - t.x)
+        return
+    }
+    g.th[i].mc -= 1
+    if t.mc == 0 || !step(mut g, i, t.dir) { steer(mut g, i) }
+    if rnd(mut g) < 3 { cry(mut g, i, m.act, 0) }
+}
+
+@overflow(wrap)
+fn attack(mut g: G, i: u32) {
+    let t = g.th[i]
+    let q = g.th[t.tg]
+    let blur: f32 = if g.pw[0] > 0 && t.tg == 0 { 0.6 } else { 0.0 }
+    let a = atan2(q.y - t.y, q.x - t.x) + spread(mut g, blur)
+    g.th[i].a = a
+    let near = hypot(q.x - t.x, q.y - t.y) < 44.0 + q.r
+    if t.k < 4 {
+        cry(mut g, i, if t.k == 2 { b"DSPISTOL" } else { b"DSSHOTGN" }, 0)
+        for _ in 0..(if t.k == 2 { 1u32 } else { 3 }) {
+            let b = a + spread(mut g, 0.39)
+            let dmg = roll(mut g, 5, 3)
+            let _ = shoot(mut g, i, b, 2048.0, dmg)
+        }
+    } else if t.k == 5 || t.k == 6 {
+        cry(mut g, i, b"DSSGTATK", 0)
+        let dmg = roll(mut g, 10, 4)
+        if near { hurt(mut g, t.tg, dmg, i, t.x, t.y) }
+    } else if near {
+        cry(mut g, i, b"DSCLAW", 0)
+        let dmg = roll(mut g, 8, if t.k == 4 { 3 } else { 10 })
+        hurt(mut g, t.tg, dmg, i, t.x, t.y)
+    } else {
+        launch(mut g, i, if t.k == 4 { 8 } else { 10 }, a, t.tg)
+    }
+}
+
+/// Advance a monster whose frame has run out.
+@overflow(wrap)
+fn think(mut g: G, i: u32) {
+    let t = g.th[i]
+    let m = MON[t.k - 2]
+    let me = g.th[0]
+    g.th[i].ph += 1
+    let ph = t.ph + 1
+    match t.st {
+        0 => {
+            g.th[i].fr = ph & 1
+            g.th[i].tm = 10
+            let dx = me.x - t.x
+            let dy = me.y - t.y
+            let front = dx * cos(t.a) + dy * sin(t.a) > 0.0 || hypot(dx, dy) < 64.0
+            let heard = g.sec[sector(g, t.x, t.y)].heard > 0
+            if me.hp > 0 && (heard || front) && ((heard && t.fl & AMBUSH == 0) || sees(mut g, i, 0)) {
+                g.th[i].st = 1
+                g.th[i].tg = 0
+                cry(mut g, i, m.see, m.sn.to_u32())
+            }
+        }
+        1 => {
+            g.th[i].fr = (ph / 2) & 3
+            g.th[i].tm = if g.skill == 4 { (m.tc.to_u32() + 1) / 2 } else { m.tc.to_u32() }
+            chase(mut g, i)
+        }
+        2 => {
+            g.th[i].tm = 8
+            if ph == 3 {
+                g.th[i].st = 1
+                g.th[i].tm = 1
+            } else {
+                g.th[i].fr = if t.k < 4 { 4 + (ph & 1) } else { 4 + ph }
+                if ph == m.hit.to_u32() { attack(mut g, i) }
+            }
+        }
+        3 => {
+            g.th[i].st = 1
+            g.th[i].tm = 1
+        }
+        _ => {
+            g.th[i].tm = 6
+            if ph < t.rt { g.th[i].fr += 1 } else { g.th[i].st = 5 }
+        }
+    }
+}
+
+/// Move a thing by its momentum and gravity, then run its animation.
+@overflow(wrap)
+fn thing(mut g: G, i: u32) {
+    let t = g.th[i]
+    if t.mx != 0.0 || t.my != 0.0 {
+        for _ in 0..2u32 {
+            let q = g.th[i]
+            let x = q.x + q.mx / 2.0
+            let y = q.y + q.my / 2.0
+            if q.k == t.k && !put(mut g, i, x, y) {
+                if t.fl & MISSILE != 0 {
+                    let j = g.ht
+                    if j != NONE {
+                        let dmg = roll(mut g, 8, if t.k == 8 { 3 } else if t.k == 10 { 8 } else { 20 })
+                        hurt(mut g, j, dmg, t.tg, t.x, t.y)
+                    }
+                    boom(mut g, i)
+                    return
+                }
+                let hl = g.hl
+                g.th[i].mx = 0.0
+                g.th[i].my = 0.0
+                if i == 0 {
+                    // Slide along the wall, or along either axis.
+                    if hl != NONE {
+                        let n = g.ln[hl]
+                        let k = (q.mx * n.dx + q.my * n.dy) / (n.dx * n.dx + n.dy * n.dy)
+                        g.th[i].mx = n.dx * k
+                        g.th[i].my = n.dy * k
+                    }
+                    let s = g.th[i]
+                    if !put(mut g, i, s.x + s.mx / 2.0, s.y + s.my / 2.0) || hl == NONE {
+                        g.th[i].mx = 0.0
+                        g.th[i].my = 0.0
+                        if put(mut g, i, x, s.y) { g.th[i].mx = q.mx } else if put(mut g, i, s.x, y) { g.th[i].my = q.my }
+                    }
+                }
+            }
+        }
+        if t.fl & MISSILE == 0 && g.th[i].z <= g.th[i].fz {
+            g.th[i].mx *= 0.90625
+            g.th[i].my *= 0.90625
+            if std.f32.abs(g.th[i].mx) + std.f32.abs(g.th[i].my) < 0.06 {
+                g.th[i].mx = 0.0
+                g.th[i].my = 0.0
+            }
+        }
+    }
+    if g.moving != 0 && t.fl & (FLOAT | ONCE) == 0 {
+        let q = g.th[i]
+        let _ = fit(mut g, i, q.x, q.y)
+        // A failed fit stops early, so only trust the heights of a full one.
+        if g.ht == NONE && g.tc < FAR {
+            g.th[i].fz = g.tf
+            g.th[i].cz = g.tc
+            if q.z == q.fz || q.z < g.tf { g.th[i].z = g.tf }
+        }
+    }
+    let q = g.th[i]
+    if q.z != q.fz || q.mz != 0.0 {
+        let z = q.z + q.mz
+        if q.fl & FLOAT == 0 { g.th[i].mz -= 1.0 }
+        if z <= q.fz || z + q.h > q.cz {
+            if q.fl & MISSILE != 0 {
+                boom(mut g, i)
+                return
+            }
+            if i == 0 && q.mz < -8.0 && z <= q.fz { cry(mut g, 0, b"DSOOF", 0) }
+            z = max(min(z, q.cz - q.h), q.fz)
+            g.th[i].mz = 0.0
+        }
+        g.th[i].z = z
+    }
+    if i == 0 { return }
+    if t.tm > 1 {
+        g.th[i].tm -= 1
+        return
+    }
+    if t.fl & MONSTER != 0 {
+        if t.st < 5 { think(mut g, i) }
+        return
+    }
+    let k = KINDS[t.k]
+    g.th[i].tm = k.tc.to_u32()
+    g.th[i].ph += 1
+    if t.ph + 1 >= k.n && k.fl.to_u32() & ONCE != 0 {
+        g.th[i].k = 0
+        g.th[i].fl = 0
+        return
+    }
+    g.th[i].fr = k.f.to_u32() + (t.ph + 1) % k.n.to_u32()
+    if t.k == 15 && t.ph == 2 { blast(mut g, i) }
+}
+
+// ── The player ─────────────────────────────────────────────────────────────────────────────────
+
+/// Wake every monster that can hear the player.
+@overflow(wrap)
+fn noise(mut g: G) {
+    let s = sector(g, g.th[0].x, g.th[0].y)
+    g.sec[s].heard = 2
+    let more = true
+    while more {
+        more = false
+        for i in 0..g.c[2] {
+            let n = g.ln[i]
+            if n.b != NONE {
+                let p = g.sec[n.f]
+                let q = g.sec[n.b]
+                let v = std.num.max(p.heard, q.heard)
+                if n.fl & 64 != 0 && v > 0 { v -= 1 }
+                if min(p.c, q.c) > max(p.f, q.f) && (p.heard < v || q.heard < v) {
+                    g.sec[n.f].heard = std.num.max(p.heard, v)
+                    g.sec[n.b].heard = std.num.max(q.heard, v)
+                    more = true
+                }
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+fn fire(mut g: G) {
+    let a = g.th[0].a
+    let am = AMMO[g.wp]
+    if am < 3 {
+        if g.am[am] == 0 { return }
+        g.am[am] -= 1
+        g.flash = 5
+    }
+    noise(mut g)
+    match g.wp {
+        0 | 5 => {
+            let b = a + spread(mut g, 0.09)
+            let dmg = roll(mut g, 10, 2)
+            let j = shoot(mut g, 0, b, 66.0, dmg)
+            if g.wp == 5 {
+                cry(mut g, 0, if j == NONE { b"DSSAWFUL" } else { b"DSSAWHIT" }, 0)
+            } else if j != NONE {
+                cry(mut g, 0, b"DSPUNCH", 0)
+            }
+            if j != NONE { g.th[0].a = atan2(g.th[j].y - g.th[0].y, g.th[j].x - g.th[0].x) }
+        }
+        4 => {
+            let j = aim(mut g, 0, a, 1024.0)
+            launch(mut g, 0, 12, a, j)
+        }
+        _ => {
+            cry(mut g, 0, if g.wp == 2 { b"DSSHOTGN" } else { b"DSPISTOL" }, 0)
+            for _ in 0..(if g.wp == 2 { 7u32 } else { 1 }) {
+                let b = a
+                if g.wp == 2 || g.refire > 0 { b += spread(mut g, 0.098) }
+                let dmg = roll(mut g, 3, 5)
+                let _ = shoot(mut g, 0, b, 2048.0, dmg)
+            }
+        }
+    }
+}
+
+/// Can weapon `n` fire?
+@overflow(wrap)
+fn loaded(g: G, n: u32) -> bool { (g.own >> n) & 1 != 0 && (AMMO[n] > 2 || g.am[AMMO[n]] > 0) }
+
+@overflow(wrap)
+fn weapon(mut g: G, held: bool) {
+    if g.flash > 0 { g.flash -= 1 }
+    if g.nw != g.wp && g.ws == 0 {
+        g.wy += 12.0
+        if g.wy > 95.0 {
+            g.wp = g.nw
+            if g.wp == 5 { cry(mut g, 0, b"DSSAWUP", 0) }
+        }
+        return
+    }
+    if g.wy > 0.0 {
+        g.wy -= 12.0
+        return
+    }
+    if g.wt > 1 {
+        g.wt -= 1
+        return
+    }
+    let an = ANIM[g.wp]
+    if g.ws > 0 && (g.ws * 2).to_u64() < an.len() {
+        g.ws += 1
+    } else {
+        g.refire = if g.ws > 0 && held { g.refire + 1 } else { 0 }
+        g.ws = 0
+        if !loaded(g, g.wp) {
+            for n in [3u32, 2, 1, 5, 0] {
+                if loaded(g, n) {
+                    g.nw = n
+                    return
+                }
+            }
+        }
+        if !held { return }
+        g.ws = 1
+    }
+    g.wt = an.byte((g.ws * 2 - 1).to_u64()).to_u32() - 48
+    if an.byte((g.ws * 2 - 2).to_u64()) > 96 { fire(mut g) }
+}
+
+/// Add ammo; false when already full.
+@overflow(wrap)
+fn ammo(mut g: G, a: u32, n: u32) -> bool {
+    let most = MAXAMMO[a] << g.bag
+    if g.am[a] >= most { return false }
+    g.am[a] = std.num.min(g.am[a] + (if g.skill == 0 || g.skill == 4 { n * 2 } else { n }), most)
+    true
+}
+
+@overflow(wrap)
+fn heal(mut g: G, n: i32, most: i32) -> bool {
+    if g.th[0].hp >= most { return false }
+    g.th[0].hp = std.num.min(g.th[0].hp + n, most)
+    true
+}
+
+fn power(mut g: G, i: u32, n: u32) -> bool {
+    g.pw[i] = n
+    cry(mut g, 0, b"DSGETPOW", 0)
+    true
+}
+
+/// Pick up thing `j` if it is any use.
+@overflow(wrap)
+fn take(mut g: G, j: u32) {
+    let t = g.th[j]
+    let half = t.fl & DROPPED != 0
+    let id = KINDS[t.k].id.to_u32()
+    let ok = match id {
+        2001 | 2002 | 2003 | 2005 => {
+            let n: u32 = if id == 2005 { 5 } else { id - 1999 }
+            let new = (g.own >> n) & 1 == 0
+            let more = AMMO[n] < 3 && ammo(mut g, AMMO[n], if n == 3 { 20 } else if n == 4 { 2 } else if half { 4 } else { 8 })
+            if new {
+                g.own |= 1 << n
+                g.nw = n
+                g.bonus = 12
+                cry(mut g, 0, b"DSWPNUP", 0)
+            }
+            new || more
+        }
+        2007 => ammo(mut g, 0, if half { 5 } else { 10 }),
+        2048 => ammo(mut g, 0, 50),
+        2008 => ammo(mut g, 1, 4),
+        2049 => ammo(mut g, 1, 20),
+        2010 => ammo(mut g, 2, 1),
+        2046 => ammo(mut g, 2, 5),
+        8 => {
+            g.bag = 1
+            let _ = ammo(mut g, 0, 10)
+            let _ = ammo(mut g, 1, 4)
+            let _ = ammo(mut g, 2, 1)
+            true
+        }
+        2011 => heal(mut g, 10, 100),
+        2012 => heal(mut g, 25, 100),
+        2014 => heal(mut g, 1, 200) || true,
+        2013 => heal(mut g, 100, 200) || true,
+        2015 => {
+            g.ar = std.num.min(g.ar + 1, 200)
+            g.at = std.num.max(g.at, 1)
+            true
+        }
+        2018 | 2019 => {
+            let n = id - 2017
+            let better = g.ar < n * 100
+            if better {
+                g.ar = n * 100
+                g.at = n
+            }
+            better
+        }
+        5 | 6 | 13 => {
+            g.key |= if id == 5 { 1 } else if id == 6 { 2 } else { 4 }
+            true
+        }
+        2024 => power(mut g, 0, 2100),
+        2025 => power(mut g, 1, 2100),
+        2045 => power(mut g, 2, 4200),
+        _ => power(mut g, 3, 1),
+    }
+    if ok {
+        if t.fl & COUNT != 0 { g.items += 1 }
+        g.bonus = std.num.max(g.bonus, 6)
+        if id > 2003 || id < 2001 { cry(mut g, 0, b"DSITEMUP", 0) }
+        g.th[j].k = 0
+        g.th[j].fl = 0
+    }
+}
+
+@overflow(wrap)
+fn player(mut g: G, keys: u32, hit: u32, turn: f32) {
+    let me = g.th[0]
+    for i in 0..3u32 { if g.pw[i] > 0 { g.pw[i] -= 1 } }
+    if g.pain > 0 { g.pain -= 1 }
+    if g.bonus > 0 { g.bonus -= 1 }
+    if g.msg > 0 { g.msg -= 1 }
+    if me.hp <= 0 {
+        g.ez = max(g.ez - 1.0, me.z + 6.0)
+        if hit & 192 != 0 { start(mut g, g.level, true) }
+        return
+    }
+    let a = me.a + turn
+    let slow = keys & 256 != 0
+    let spin: f32 = if slow { 0.031 } else { 0.061 }
+    if keys & 4 != 0 { a += spin }
+    if keys & 8 != 0 { a -= spin }
+    g.th[0].a = a
+    if me.z <= me.fz {
+        let f: f32 = if keys & 1 != 0 { 1.5625 } else if keys & 2 != 0 { -1.5625 } else { 0.0 }
+        let s: f32 = if keys & 32 != 0 { 1.25 } else if keys & 16 != 0 { -1.25 } else { 0.0 }
+        if slow {
+            f /= 2.0
+            s *= 0.6
+        }
+        g.th[0].mx += cos(a) * f + sin(a) * s
+        g.th[0].my += sin(a) * f - cos(a) * s
+    }
+    let bob = min((me.mx * me.mx + me.my * me.my) / 4.0, 16.0) / 2.0 * sin(g.t.to_f32() * PI / 10.0)
+    g.ez += (me.z + 41.0 + bob - g.ez) * 0.5
+    let n = (keys >> 9) & 7
+    if n > 0 && n < 6 {
+        n -= 1
+        if n == 0 && g.own & 32 != 0 && g.wp != 5 { n = 5 }
+        if hit & 0xe00 != 0 && (g.own >> n) & 1 != 0 { g.nw = n }
+    }
+    if hit & 128 != 0 {
+        let _ = trace(mut g, me.x, me.y, me.z + 32.0, cos(a) * 64.0, sin(a) * 64.0, 0.0, true)
+        let hl = g.hl
+        if hl != NONE {
+            let q = g.ln[hl]
+            if q.sp == 0 { cry(mut g, 0, b"DSNOWAY", 0) } else if (me.y - q.y) * q.dx < (me.x - q.x) * q.dy { pull(mut g, hl, 0, 0, true) }
+        }
+    }
+    weapon(mut g, keys & 64 != 0)
+    for j in 1..768u32 {
+        let t = g.th[j]
+        if t.fl & ITEM != 0 && std.f32.abs(t.x - me.x) < 36.0 && std.f32.abs(t.y - me.y) < 36.0 && t.z - me.z < 56.0 && me.z - t.z < 8.0 { take(mut g, j) }
+    }
+    let s = sector(g, me.x, me.y)
+    let q = g.sec[s]
+    if me.z <= q.f {
+        if q.sp == 9 {
+            g.secrets += 1
+            g.sec[s].sp = 0
+        }
+        let burn: i32 = match q.sp {
+            7 => 5,
+            5 => 10,
+            4 | 16 | 11 => 20,
+            _ => 0,
+        }
+        if burn > 0 && g.t % 32 == 0 && (g.pw[1] == 0 || q.sp == 11) { hurt(mut g, 0, burn, NONE, me.x, me.y) }
+        if q.sp == 11 && g.th[0].hp < 11 { leave(mut g, false) }
+    }
+}
+
+// ── The game ───────────────────────────────────────────────────────────────────────────────────
+
+/// Switch screens: 0 title, 1 skill menu, 2 playing, 3 level done, 4 the end. The old picture melts away.
+@overflow(wrap)
+fn go(mut g: G, mode: u32, song: [u8], add: u32) {
+    g.mode = mode
+    g.wipe = 1
+    for i in 0..64000u32 { g.old[i] = g.fb[i] }
+    let d = rnd(mut g) % 16
+    for i in 0..160u32 {
+        d = std.num.min(d + rnd(mut g) % 3 - 1, 16)
+        if d == 16 { d = 0 }
+        g.melt[i] = 0 - d.to_i32()
+    }
+    let o = lump(g, song, add)
+    g.mus = o
+    g.mp = o + w(g, o + 6)
+    g.mw = 0
+    for i in 0..24u32 { g.vo[i].on = 0 }
+    for i in 0..16u32 {
+        g.vol[i] = 0.8
+        g.bend[i] = 0.0
+    }
+}
+
+@overflow(wrap)
+fn leave(mut g: G, secret: bool) {
+    g.next = if secret { 9 } else if g.level == 9 { 4 } else { g.level + 1 }
+    go(mut g, 3, b"D_INTER", 0)
+}
+
+/// The size of one record in each map lump.
+const SIZE: [u32; 9] = [1, 10, 14, 30, 4, 12, 4, 28, 26]
+
+/// Load a map. `fresh` starts over with a pistol.
+@overflow(wrap)
+fn start(mut g: G, level: u32, fresh: bool) {
+    if fresh || g.th[0].hp <= 0 {
+        g.th[0].hp = 100
+        g.own = 3
+        g.wp = 1
+        g.nw = 1
+        g.bag = 0
+        g.ar = 0
+        g.at = 0
+        g.am = [50, 0, 0]
+    }
+    let hp = g.th[0].hp
+    g.level = level
+    g.key = 0
+    g.pw = [0, 0, 0, 0]
+    g.kills = 0
+    g.items = 0
+    g.secrets = 0
+    g.tk = 0
+    g.ti = 0
+    g.ts = 0
+    g.pain = 0
+    g.ws = 0
+    g.wt = 0
+    g.wy = 96.0
+    g.swt = 0
+    let m = find(g, b"E1M0", level)
+    for i in 1..9u32 {
+        g.l[i] = off(g, m + i)
+        g.c[i] = l(g, g.dir + (m + i) * 16 + 4) / SIZE[i]
+    }
+    for i in 0..g.c[8] {
+        let o = g.l[8] + i * 26
+        let f = sh(g, o)
+        g.sec[i] = Sector {
+            f, c: sh(g, o + 2), ff: twin(g, o + 4), cf: twin(g, o + 12), base: w(g, o + 20), li: 0, sp: w(g, o + 22), tag: w(g, o + 24),
+            mv: 0, dst: 0.0, spd: 0.0, wait: 0, ret: 0.0, hold: 0, heard: 0,
+        }
+        if w(g, o + 22) == 9 { g.ts += 1 }
+    }
+    for i in 0..g.c[3] {
+        let o = g.l[3] + i * 30
+        g.sd[i] = Side { x: sh(g, o), y: sh(g, o + 2), up: texture(g, o + 4, 0), lo: texture(g, o + 12, 0), mid: texture(g, o + 20, 0), s: w(g, o + 28) }
+    }
+    for i in 0..g.c[2] {
+        let o = g.l[2] + i * 14
+        let p = g.l[4] + w(g, o) * 4
+        let q = g.l[4] + w(g, o + 2) * 4
+        let s1 = w(g, o + 12)
+        g.ln[i] = Line {
+            x: sh(g, p), y: sh(g, p + 2), dx: sh(g, q) - sh(g, p), dy: sh(g, q + 2) - sh(g, p + 2), fl: w(g, o + 4), sp: w(g, o + 6), tag: w(g, o + 8),
+            s0: w(g, o + 10), s1, f: g.sd[w(g, o + 10)].s, b: if s1 == NONE { NONE } else { g.sd[s1].s }, seen: 0,
+        }
+    }
+    for i in 0..768u32 {
+        g.th[i].k = 0
+        g.th[i].fl = 0
+    }
+    let want: u32 = if g.skill < 2 { 1 } else if g.skill == 2 { 2 } else { 4 }
+    for i in 0..g.c[1] {
+        let o = g.l[1] + i * 10
+        let id = w(g, o + 6)
+        let fl = w(g, o + 8)
+        for k in 1..54u32 {
+            let q = KINDS[k]
+            if q.id == id && fl & want != 0 && fl & 16 == 0 {
+                let j = spawn(mut g, k, sh(g, o), sh(g, o + 2), -32000.0)
+                g.th[j].a = (w(g, o + 4) / 45).to_f32() * PI / 4.0
+                g.th[j].tm = rnd(mut g) % 8 + 1
+                if fl & 8 != 0 { g.th[j].fl |= AMBUSH }
+                if q.fl.to_u32() & MONSTER != 0 { g.tk += 1 }
+                if q.fl.to_u32() & COUNT != 0 { g.ti += 1 }
+                if k == 1 {
+                    g.th[0] = g.th[j]
+                    g.th[0].hp = hp
+                    g.ez = g.th[j].z + 41.0
+                    g.th[j].k = 0
+                    g.th[j].fl = 0
+                }
+            }
+        }
+    }
+    sectors(mut g)
+    go(mut g, 2, b"D_E1M0", level)
+}
+
+fn page(mut g: G, name: [u8]) {
+    for i in 0..64000u32 { g.zb[i] = FAR }
+    hud(mut g, name, 0, 0.0, 0.0)
+}
+
+@overflow(wrap)
+fn percent(mut g: G, name: [u8], v: u32, all: u32, y: f32) {
+    hud(mut g, name, 0, 50.0, y)
+    number(mut g, b"WINUM0", if all == 0 { 100 } else { v * 100 / all }, 260.0, y, 12.0)
+    hud(mut g, b"WIPCNT", 0, 260.0, y)
+}
+
+@overflow(wrap)
+fn frame(mut g: G, keys: u32, hit: u32, turn: f32) {
+    match g.mode {
+        0 => {
+            page(mut g, b"TITLEPIC")
+            if hit != 0 {
+                g.mode = 1
+                g.skill = 2
+            }
+        }
+        1 => {
+            page(mut g, b"TITLEPIC")
+            for i in 0..64000u32 { g.fb[i] = b(g, g.cm + 5120 + g.fb[i].to_u32()).to_u8() }
+            center(mut g, b"M_SKILL", 0, 38.0)
+            let y = 63.0 + g.skill.to_f32() * 16.0
+            hud(mut g, b"M_JKILL", 0, 48.0, 63.0)
+            hud(mut g, b"M_ROUGH", 0, 48.0, 79.0)
+            hud(mut g, b"M_HURT", 0, 48.0, 95.0)
+            hud(mut g, b"M_ULTRA", 0, 48.0, 111.0)
+            hud(mut g, b"M_NMARE", 0, 48.0, 127.0)
+            hud(mut g, b"M_SKULL1", (g.t / 8) % 2, 16.0, y - 5.0)
+            if hit & 1 != 0 { g.skill = (g.skill + 4) % 5 }
+            if hit & 2 != 0 { g.skill = (g.skill + 1) % 5 }
+            if hit & 3 != 0 { sound(mut g, b"DSPSTOP", 0, g.th[0].x, g.th[0].y) }
+            if hit & 192 != 0 {
+                sound(mut g, b"DSPISTOL", 0, g.th[0].x, g.th[0].y)
+                start(mut g, 1, true)
+            }
+        }
+        2 => {
+            sectors(mut g)
+            player(mut g, keys, hit, turn)
+            if g.mode == 2 && g.wipe == 0 { for i in 0..768u32 { if g.th[i].k > 0 { thing(mut g, i) } } }
+            if hit & 4096 != 0 { g.map ^= 1 }
+        }
+        3 => {
+            page(mut g, b"WIMAP0")
+            center(mut g, b"WILV00", g.level - 1, 2.0)
+            center(mut g, b"WIF", 0, 20.0)
+            percent(mut g, b"WIOSTK", g.kills, g.tk, 60.0)
+            percent(mut g, b"WIOSTI", g.items, g.ti, 85.0)
+            percent(mut g, b"WISCRT2", g.secrets, g.ts, 110.0)
+            if g.next < 10 && g.level != 8 {
+                center(mut g, b"WIENTER", 0, 150.0)
+                center(mut g, b"WILV00", g.next - 1, 168.0)
+            }
+            if hit & 192 != 0 { if g.level == 8 { go(mut g, 4, b"D_VICTOR", 0) } else { start(mut g, g.next, false) } }
+        }
+        _ => {
+            page(mut g, b"CREDIT")
+            if hit & 192 != 0 { go(mut g, 0, b"D_INTROA", 0) }
+        }
+    }
+}
+
+// ── Sound ──────────────────────────────────────────────────────────────────────────────────────
+
+/// Start `note` on every voice its instrument has.
+@overflow(wrap)
+fn play(mut g: G, c: u32, note: u32) {
+    let i = g.gen + 36 * (if c == 15 { 128 + note - 35 } else { g.ins[c] })
+    let fixed = w(g, i) & 1 != 0 || c == 15
+    for d in 0..(if w(g, i) & 4 != 0 { 2u32 } else { 1 }) {
+        // Take a free voice, or else the quietest one that has been let go.
+        let best: u32 = 0
+        let most: f32 = -1.0
+        for j in 0..24u32 {
+            let q = g.vo[j]
+            let s = if q.i == 0 { 1000.0 } else { q.e[1] + (if q.on == 0 { 200.0 } else { 0.0 }) }
+            if s > most {
+                most = s
+                best = j
+            }
+        }
+        let o = i + 4 + d * 16
+        let n = (if fixed { b(g, i + 3) } else { note }).to_f32() + sh(g, o + 14)
+        if d == 1 { n += (b(g, i + 2).to_f32() / 2.0 - 64.0) / 32.0 }
+        g.vo[best] = Voice { i: o, n: note, c, v: g.vel[c], f: n, on: 1, p: [0.0, 0.0], e: [96.0, 96.0], s: [0, 0], m: [0.0, 0.0] }
+    }
+}
+
+/// One 140 Hz step of the MUS score.
+@overflow(wrap)
+fn score(mut g: G) {
+    if g.mw > 0 {
+        g.mw -= 1
+        return
+    }
+    loop {
+        let e = b(g, g.mp)
+        let c = e & 15
+        let v = b(g, g.mp + 1)
+        g.mp += 2
+        match (e >> 4) & 7 {
+            0 => for i in 0..24u32 { if g.vo[i].c == c && g.vo[i].n == v & 127 { g.vo[i].on = 0 } },
+            1 => {
+                if v > 127 {
+                    g.vel[c] = b(g, g.mp).to_f32() / 127.0
+                    g.mp += 1
+                }
+                play(mut g, c, v & 127)
+            }
+            2 => g.bend[c] = (v.to_f32() - 128.0) / 64.0,
+            3 => (),
+            4 => {
+                let x = b(g, g.mp)
+                g.mp += 1
+                if v == 0 { g.ins[c] = x }
+                if v == 3 { g.vol[c] = x.to_f32() / 127.0 }
+            }
+            _ => {
+                g.mp = g.mus + w(g, g.mus + 6)
+                return
+            }
+        }
+        if e > 127 { break }
+    }
+    loop {
+        let v = b(g, g.mp)
+        g.mp += 1
+        g.mw = g.mw * 128 + (v & 127)
+        if v < 128 { break }
+    }
+    if g.mw > 0 { g.mw -= 1 }
+}
+
+/// An OPL2 waveform at phase `p`, in turns.
+fn wave(g: G, k: u32, p: f32) -> f32 {
+    let q = p - std.f32.floor(p)
+    let s = g.sin[(q * 1024.0).to_u32() & 1023]
+    match k {
+        0 => s,
+        1 => max(s, 0.0),
+        2 => std.f32.abs(s),
+        _ => if s * g.sin[((q + 0.25) * 1024.0).to_u32() & 1023] > 0.0 { std.f32.abs(s) } else { 0.0 },
+    }
+}
+
+/// Mix 1/35 s: four score steps of 315 stereo samples each.
+@overflow(wrap)
+fn mix(mut g: G) {
+    for i in 0..2520u32 { g.aud[i] = 0.0 }
+    for part in 0..4u32 {
+        score(mut g)
+        for j in 0..24u32 {
+            let q = g.vo[j]
+            if q.i > 0 {
+                let amp: [f32; 2] = [0.0, 0.0]
+                let inc: [f32; 2] = [0.0, 0.0]
+                let hz = 880.0 * exp2((q.f + g.bend[q.c] - 69.0) / 12.0)
+                let vol = std.f32.sqrt(q.v * g.vol[q.c])
+                for k in 0..2u32 {
+                    let o = q.i + k * 7
+                    let c = b(g, o)
+                    let ks = (q.f / 6.0).to_u32() >> (if c & 16 != 0 { 0 } else { 2 })
+                    // Seconds to cross the 96 dB range double with every step down in rate.
+                    let r = if q.on == 0 { b(g, o + 2) & 15 } else if q.s[k] == 0 { b(g, o + 1) >> 4 } else if q.s[k] == 1 { b(g, o + 1) & 15 } else if c & 32 != 0 { 0 } else { b(g, o + 2) & 15 }
+                    let spd = if r == 0 { 0.0 } else { exp2((r * 4 + ks).to_f32() / 4.0 - 1.0) / 140.0 }
+                    if q.on == 1 && q.s[k] == 0 {
+                        q.e[k] = if r == 15 { 0.0 } else { q.e[k] * max(1.0 - spd * 2.5, 0.0) - 0.1 }
+                        if q.e[k] <= 0.0 {
+                            q.e[k] = 0.0
+                            q.s[k] = 1
+                        }
+                    } else {
+                        q.e[k] = min(q.e[k] + spd * 2.44, 96.0)
+                        let hold = (b(g, o + 2) >> 4).to_f32() * 3.0
+                        if q.on == 1 && q.s[k] == 1 && q.e[k] >= hold {
+                            q.e[k] = hold
+                            q.s[k] = 2
+                        }
+                    }
+                    let tl = (b(g, o + 5) & 63).to_f32()
+                    if k == 1 { tl = 63.0 - (63.0 - tl) * vol }
+                    amp[k] = exp2((q.e[k] + tl * 0.75) / -6.02)
+                    let mult = c & 15
+                    inc[k] = hz * (if mult == 0 { 0.5 } else { mult.to_f32() }) / 44100.0
+                }
+                let fb = b(g, q.i + 6)
+                let back = if fb & 14 == 0 { 0.0 } else { exp2((fb >> 1).to_f32() - 7.0) }
+                for i in 0..315u32 {
+                    let m = wave(g, b(g, q.i + 3), q.p[0] + (q.m[0] + q.m[1]) * back) * amp[0]
+                    q.m[1] = q.m[0]
+                    q.m[0] = m
+                    let s = wave(g, b(g, q.i + 10), q.p[1] + (if fb & 1 == 0 { m * 4.0 } else { 0.0 })) * amp[1]
+                    if fb & 1 != 0 { s += m }
+                    q.p[0] += inc[0]
+                    q.p[1] += inc[1]
+                    let at = (part * 315 + i) * 2
+                    g.aud[at] += s * 0.07
+                    g.aud[at + 1] += s * 0.07
+                }
+                q.p[0] -= std.f32.floor(q.p[0])
+                q.p[1] -= std.f32.floor(q.p[1])
+                if q.on == 0 && q.e[1] >= 96.0 { q.i = 0 }
+                g.vo[j] = q
+            }
+        }
+    }
+    for j in 0..8u32 {
+        let q = g.sfx[j]
+        for i in 0..1260u32 {
+            if q.p < q.n {
+                let at = q.o + q.p.to_u32()
+                let k = q.p - std.f32.floor(q.p)
+                let s = (b(g, at).to_f32() * (1.0 - k) + b(g, at + 1).to_f32() * k - 128.0) / 128.0
+                g.aud[i * 2] += s * q.l
+                g.aud[i * 2 + 1] += s * q.r
+                q.p += 0.25
+            }
+        }
+        g.sfx[j].p = q.p
+    }
+}
+
+/// One tic. `keys` bits: 1 forward, 2 back, 4 and 8 turn, 16 and 32 strafe, 64 fire, 128 use, 256 walk,
+/// 512 to 2048 weapon number, 4096 map. `turn` adds mouse turning in radians.
+@overflow(wrap)
+@export("tick")
+pub fn tick(mut g: G, keys: u32, turn: f32) {
+    if g.n == 0 { boot(mut g) }
+    g.t += 1
+    let hit = keys & ~g.keys
+    g.keys = keys
+    if g.wipe != 2 {
+        frame(mut g, keys, hit, turn)
+        if g.wipe == 1 { frame(mut g, 0, 0, 0.0) }
+        if g.mode == 2 {
+            if g.map != 0 { automap(mut g) } else { view(mut g) }
+            for i in 0..64000u32 { g.zb[i] = FAR }
+            status(mut g)
+        }
+        if g.wipe == 1 { g.wipe = 2 }
+    }
+    let tint = 0u32
+    if g.mode == 2 {
+        if g.pw[1] > 140 || g.pw[1] & 8 != 0 { tint = 13 }
+        if g.bonus > 0 { tint = 9 + std.num.min((g.bonus + 7) / 8, 3) }
+        if g.pain > 0 { tint = std.num.min((g.pain + 7) / 8, 7) + 1 }
+    }
+    let pal = g.pal + tint * 768
+    let busy = false
+    for x in 0..320u32 {
+        let d = if g.wipe == 2 { std.num.max(g.melt[x / 2], 0).to_u32() } else { 200 }
+        for y in 0..200u32 {
+            let c = if y < d { g.fb[y * 320 + x] } else { g.old[(y - d) * 320 + x] }
+            let p = pal + c.to_u32() * 3
+            g.out[y * 320 + x] = 0xff000000 | b(g, p) | (b(g, p + 1) << 8) | (b(g, p + 2) << 16)
+        }
+        if d < 200 { busy = true }
+    }
+    if g.wipe == 2 {
+        for i in 0..160u32 {
+            let d = g.melt[i]
+            g.melt[i] += if d < 0 { 1 } else if d < 16 { d + 1 } else { 8 }
+        }
+        if !busy { g.wipe = 0 }
+    }
+    mix(mut g)
+}
