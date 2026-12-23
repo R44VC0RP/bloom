@@ -1,10 +1,13 @@
 #!/bin/sh
-# Build doom.wasm: Blood for size, then Binaryen. Needs Blood 0.0.19, wasm-ld, Binaryen and Node.
+# Build doom.wasm: Blood for size, then Binaryen. Needs Blood 0.0.19, wasm-ld, Binaryen, Node and brotli.
+# To play, put the shareware doom1.wad (v1.9) beside index.html and run `bun serve.js`.
 set -e
 cd "$(dirname "$0")"
 T=.toolchain
+mkdir -p $T
+[ -x $T/blood ] && BLOOD=${BLOOD:-$T/blood}
 export BLOOD_WASM_LD=${BLOOD_WASM_LD:-/opt/homebrew/opt/lld@22/bin/wasm-ld} BLOOD_CPU=-mno-simd128
-"${BLOOD:-$T/blood}" build doom.tick --target wasm32-unknown-unknown --emit cdylib --opt z --symbols -o $T/raw.wasm
+"${BLOOD:-blood}" build doom.tick --target wasm32-unknown-unknown --emit cdylib --opt z --symbols -o $T/raw.wasm
 # Traps still trap, but no longer record which check failed.
 wasm-dis --all-features $T/raw.wasm -o $T/raw.wat
 node -e '
