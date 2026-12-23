@@ -1,5 +1,5 @@
 // Serve the game on 127.0.0.1. Only these files are public.
-const files = { "/": "index.html", "/doom.wasm": "doom.wasm", "/doom1.wad": "doom1.wad", "/doom.blood": "doom.blood" }
+const files = { "/": "index.html", "/play": "index.html", "/card.png": "card.png", "/bloom.png": "bloom.png", "/doom.wasm": "doom.wasm", "/doom1.wad": "doom1.wad", "/doom.blood": "doom.blood" }
 const server = Bun.serve({
   hostname: "127.0.0.1",
   port: Number(process.env.PORT ?? 47935),

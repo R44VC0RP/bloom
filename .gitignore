@@ -1,3 +1,4 @@
 .toolchain/
 .blood/
+dist/
 *.wad

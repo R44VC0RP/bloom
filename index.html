@@ -1,18 +1,48 @@
 <!doctype html>
+<html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
 <link rel="icon" href="data:,">
-<title>DOOM in Blood</title>
+<title>BLOOM</title>
+<meta name="description" content="DOOM, rewritten in Blood. The whole engine is 34 KB of WebAssembly. Press play.">
+<meta name="twitter:card" content="player">
+<meta name="twitter:title" content="BLOOM">
+<meta name="twitter:description" content="DOOM, rewritten in Blood. The whole engine is 34 KB of WebAssembly. Press play.">
+<meta name="twitter:image" content="https://bloom.vogel.dev/card.png">
+<meta name="twitter:player" content="https://bloom.vogel.dev/play">
+<meta name="twitter:player:width" content="480">
+<meta name="twitter:player:height" content="480">
+<meta property="og:type" content="website">
+<meta property="og:title" content="BLOOM">
+<meta property="og:description" content="DOOM, rewritten in Blood. The whole engine is 34 KB of WebAssembly. Press play.">
+<meta property="og:image" content="https://bloom.vogel.dev/card.png">
+<meta property="og:url" content="https://bloom.vogel.dev/">
 <style>
-html,body{margin:0;height:100%;background:#000;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none}
-canvas{position:fixed;inset:0;margin:auto;width:min(100vw,133.33vh);aspect-ratio:4/3;image-rendering:pixelated}
-p{position:fixed;inset:auto 0 12px;margin:0;text-align:center;color:#999;font:13px/1.5 ui-monospace,monospace}
-button{display:none;position:fixed;bottom:max(24px,env(safe-area-inset-bottom));width:72px;height:72px;border:1px solid #777;border-radius:50%;background:#0008;color:#ccc;font:13px ui-monospace,monospace;touch-action:none}
-@media(pointer:coarse){button{display:block}p{display:none}}
+html,body{margin:0;height:100%;background:#000;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
+canvas,img{image-rendering:pixelated}
+canvas{position:fixed;inset:0;margin:auto;width:min(100vw,133.33vh);aspect-ratio:4/3}
+footer{position:fixed;inset:auto 0 12px;text-align:center;color:#999;font:12px/1.5 ui-monospace,monospace;pointer-events:none}
+p{margin:0 12px;text-wrap:balance}
+img{display:none}
+button{display:none;position:fixed;bottom:max(12px,env(safe-area-inset-bottom));width:var(--b);height:var(--b);border:1px solid #777;border-radius:50%;background:#0008;color:#ccc;font:13px ui-monospace,monospace;touch-action:none;--b:clamp(56px,17vmin,76px)}
+button:active{background:#a00a}
+[data-k="64"]{right:12px}
+[data-k="128"]{right:calc(var(--b) + 22px)}
+[data-k="0"]{right:12px;bottom:calc(max(12px,env(safe-area-inset-bottom)) + var(--b) + 10px)}
+i{display:none;position:fixed;left:12px;bottom:max(12px,env(safe-area-inset-bottom));width:76px;height:76px;border:1px dashed #777;border-radius:50%;box-sizing:border-box;color:#ccc;font:13px/74px ui-monospace,monospace;text-align:center;pointer-events:none}
+@media(pointer:coarse){button,i{display:block}.on footer{inset:8px 0 auto;color:#fff;text-shadow:0 1px 2px #000,0 0 6px #000}}
+/* A square X card or an upright phone: the game sits on top, and the logo or the thumb controls go under it. */
+@media(max-aspect-ratio:11/10){
+  canvas{inset:0 0 auto;margin:max(env(safe-area-inset-top),(100vh - 75vw - 240px)/2) 0 0}
+  footer{inset:75vw 0 0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px}
+  img{display:block;height:min(68px,14vw)}
+  [data-k="0"]{right:calc(var(--b)*2 + 32px);bottom:max(12px,env(safe-area-inset-bottom))}
+}
+@media(max-aspect-ratio:11/10) and (pointer:coarse){.on img{display:none}i{width:clamp(56px,17vmin,76px);height:clamp(56px,17vmin,76px);line-height:clamp(54px,calc(17vmin - 2px),74px)}}
 </style>
 <canvas width="320" height="200"></canvas>
-<p>WASD move, mouse or arrows turn, click or F fire, Space use, 1-5 weapons, Shift walk, Tab map</p>
-<button data-k="64" style="right:24px">Fire</button><button data-k="128" style="right:112px">Use</button><button data-k="0" style="right:24px;bottom:max(112px,calc(env(safe-area-inset-bottom) + 88px))">Gun</button>
+<footer><img src="bloom.png" alt="BLOOM"><p>Loading</p></footer>
+<i>Move</i><button data-k="64">Fire</button><button data-k="128">Use</button><button data-k="0">Gun</button>
 <script type="module">
 // Byte offsets into the game state; build.sh writes them from doom.blood.
 const OUT=3403864,AUD=3659864,WAD=3669944,SIZE=12058552
@@ -22,24 +52,37 @@ const [code,wad]=await Promise.all([get('doom.wasm'),get('doom1.wad')]).catch(e=
 const {memory,tick}=(await WebAssembly.instantiate(code)).instance.exports
 const G=memory.grow(Math.ceil(SIZE/65536))*65536
 new Uint8Array(memory.buffer,G+WAD).set(new Uint8Array(wad))
+const thumbs=matchMedia('(pointer:coarse)').matches
+hint.textContent=thumbs?'Left thumb moves, right thumb turns, tap to fire':'WASD move, mouse or arrows turn, click or F fire, Space use, 1-5 guns, Tab map'
+document.body.className='on'
 const cv=document.querySelector('canvas'),cx=cv.getContext('2d')
 const pic=new ImageData(new Uint8ClampedArray(memory.buffer,G+OUT,256000),320,200)
 const snd=new Float32Array(memory.buffer,G+AUD,2520)
 
 // `held` is what is down now; `tap` keeps a press that came and went between tics.
 const K={KeyW:1,ArrowUp:1,KeyS:2,ArrowDown:2,ArrowLeft:4,ArrowRight:8,KeyA:16,KeyD:32,KeyF:64,Enter:64,Space:128,KeyE:128,ShiftLeft:256,ShiftRight:256,Digit1:512,Digit2:1024,Digit3:1536,Digit4:2048,Digit5:2560,Tab:4096,KeyM:4096}
-const down=new Map;let tap=0,turn=0,ac,next=0
-const press=(id,k)=>{down.set(id,k);tap|=k;ac??=new AudioContext({sampleRate:44100});ac.resume()}
+const ac=new AudioContext({sampleRate:44100})
+const down=new Map;let tap=0,turn=0,next=0
+const press=(id,k)=>{down.set(id,k);tap|=k;ac.resume()}
 onkeydown=e=>{const k=K[e.code];if(k&&!e.metaKey&&!e.ctrlKey){e.preventDefault();if(!e.repeat)press(e.code,k)}}
 onkeyup=e=>down.delete(e.code)
 onblur=()=>down.clear()
 oncontextmenu=e=>e.preventDefault()
-onmousemove=e=>{if(document.pointerLockElement)turn-=e.movementX*.0025}
+// Keeps a phone from scrolling the post instead of moving the player.
+addEventListener('touchmove',e=>e.preventDefault(),{passive:false})
+// X's frame forbids mouse capture. There the pointer turns you just by crossing the picture.
+let seen
+onmousemove=e=>{
+  if(document.pointerLockElement)turn-=e.movementX*.0025
+  else if(framed&&seen!==undefined)turn-=(e.clientX-seen)/innerWidth*5
+  seen=e.clientX
+}
+document.onmouseleave=()=>{seen=undefined;down.delete('mouse')}
 
 let stick,look,touch,gun=1
 onpointerdown=e=>{
-  if(e.target.dataset.k){const k=+e.target.dataset.k;press(e.pointerId,k||(gun=gun%5+1)<<9);return}
-  if(e.pointerType=='mouse'){press('mouse',64);if(!document.pointerLockElement)cv.requestPointerLock?.()?.catch?.(()=>{});return}
+  if(e.target.dataset.k){const k=+e.target.dataset.k;if(k==64&&!look)look={id:e.pointerId,x:e.clientX};press(e.pointerId,k||(gun=gun%5+1)<<9);return}
+  if(e.pointerType=='mouse'){press('mouse',64);if(!framed&&!document.pointerLockElement)cv.requestPointerLock?.()?.catch?.(()=>{});return}
   if(e.clientX<innerWidth/2)stick={id:e.pointerId,x:e.clientX,y:e.clientY};else look={id:e.pointerId,x:e.clientX}
   touch={x:e.clientX,y:e.clientY,t:e.timeStamp};press(e.pointerId,0)
 }
@@ -51,9 +94,13 @@ onpointerup=onpointercancel=e=>{
   // A quick tap fires, which also works the menus.
   if(touch&&e.type=='pointerup'&&e.timeStamp-touch.t<220&&Math.hypot(e.clientX-touch.x,e.clientY-touch.y)<12)tap|=64
   touch=0
+  ac.resume()
   down.delete(e.pointerType=='mouse'?'mouse':e.pointerId);if(stick?.id==e.pointerId)stick=0;if(look?.id==e.pointerId)look=0
 }
 
+// Inside a post, pressing play on the card skips the title and menu and starts the first level.
+const framed=self!==top
+if(framed||location.pathname=='/play'){for(let i=0;i<84;i++)tick(G,i==80||i==82?64:0,0);focus()}
 let was=performance.now(),owed=0
 const loop=now=>{
   owed=Math.min(owed+(now-was)*.035,4);was=now
@@ -72,5 +119,5 @@ const loop=now=>{
   requestAnimationFrame(loop)
 }
 requestAnimationFrame(loop)
-setTimeout(()=>hint.remove(),12000)
+if(thumbs||innerWidth>innerHeight*1.1)setTimeout(()=>hint.remove(),12000)
 </script>
